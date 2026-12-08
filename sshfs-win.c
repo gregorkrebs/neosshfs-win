@@ -211,6 +211,7 @@ static int do_svc(int argc, char *argv[])
     char escaped[1024];
     char *cls, *locuser, *locuser_nodom, *caller, *caller_nodom;
     char *userhost, *port, *root, *path, *p;
+    int optind = 3;
 
     snprintf(volpfx, sizeof volpfx, "--VolumePrefix=%s", argv[1]);
 
@@ -285,15 +286,17 @@ static int do_svc(int argc, char *argv[])
     snprintf(remote, sizeof remote, "%s:%s%s", userhost, root, path);
 
     /* get local user name */
-    if (4 <= argc)
+    if (4 <= argc && '-' != argv[3][0])
     {
         /*
          * The launcher passes the identity of the user requesting the mount (%U).
          * The file system runs as LocalSystem and reads the local user's private key,
          * so the [LOCUSER=] part of the UNC path must not name anybody else.
+         * An argument that starts with '-' is an SSHFS option, not a user.
          */
         caller = argv[3];
         caller_nodom = 0;
+        optind = 4;
         /* the Cygwin runtime does not remove double quotes around args with non-ASCII chars */
         if (caller[0] == '"')
         {
@@ -395,8 +398,8 @@ static int do_svc(int argc, char *argv[])
         }
     }
 
-    if (4 <= argc)
-        concat_argv(sshfs_argv, argv + 4);
+    if (optind < argc)
+        concat_argv(sshfs_argv, argv + optind);
 
     fixenv_and_execv(sshfs, sshfs_argv);
     return 1;
