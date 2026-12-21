@@ -78,13 +78,14 @@ static void usage(void)
         "    X:                  mount drive\n"
         "    SSHFS_OPTIONS       additional options to pass to SSHFS\n"
         "\n"
-        "usage: sshfs-win hostkey list\n"
+        "usage: sshfs-win hostkey list [--json]\n"
         "       sshfs-win hostkey accept HOST[:PORT] [--fingerprint SHA256:...]\n"
         "       sshfs-win hostkey reject HOST[:PORT]\n"
         "    A mount through a \\sshfs path is refused while the server's host key\n"
         "    differs from the known one. list shows these changes for the current\n"
         "    user, accept trusts the new key from now on, reject drops the request.\n"
-        "    Without a terminal, accept needs the --fingerprint that you checked.\n");
+        "    Without a terminal, accept needs the --fingerprint that you checked.\n"
+        "    --json prints the list for programs.\n");
     exit(2);
 }
 
@@ -228,7 +229,7 @@ static int fixenv_and_execv(const char *path, char **argv)
 
 struct pending
 {
-    char name[320], prefix[1024], time[64], known[1024], newkey[256], keyline[16384];
+    char name[320], prefix[1024], drive[16], time[64], known[1024], newkey[256], keyline[16384];
 };
 
 static void trim(char *s)
@@ -733,6 +734,8 @@ static int pending_load(const char *path, struct pending *pd)
             snprintf(pd->name, sizeof pd->name, "%s", line + 8);
         else if (0 == strncmp(line, "# prefix: ", 10))
             snprintf(pd->prefix, sizeof pd->prefix, "%s", line + 10);
+        else if (0 == strncmp(line, "# drive: ", 9))
+            snprintf(pd->drive, sizeof pd->drive, "%s", line + 9);
         else if (0 == strncmp(line, "# time: ", 8))
             snprintf(pd->time, sizeof pd->time, "%s", line + 8);
         else if (0 == strncmp(line, "# known: ", 9))
@@ -744,6 +747,56 @@ static int pending_load(const char *path, struct pending *pd)
     }
     fclose(file);
     return '\0' != pd->name[0] && '\0' != pd->keyline[0] ? 0 : -1;
+}
+
+static void json_string(const char *s, size_t n)
+{
+    putchar('"');
+    for (; 0 < n && *s; s++, n--)
+    {
+        unsigned char c = (unsigned char)*s;
+        if ('"' == c || '\\' == c)
+            printf("\\%c", c);
+        else if (0x20 > c)
+            printf("\\u%04x", c);
+        else
+            putchar(c);
+    }
+    putchar('"');
+}
+
+/* one request for programs: "known" is a list, "new" is split into fingerprint and type */
+static void json_pending(const struct pending *pd)
+{
+    const char *p, *q;
+    int first;
+
+    printf("{\"name\":");
+    json_string(pd->name, (size_t)-1);
+    printf(",\"mount\":");
+    json_string(pd->prefix, (size_t)-1);
+    printf(",\"drive\":");
+    json_string(pd->drive, (size_t)-1);
+    printf(",\"since\":");
+    json_string(pd->time, (size_t)-1);
+    printf(",\"known\":[");
+    for (p = pd->known, first = 1; '\0' != *(p += strspn(p, ", ")); p = q, first = 0)
+    {
+        q = p + strcspn(p, ", ");
+        if (!first)
+            putchar(',');
+        json_string(p, (size_t)(q - p));
+    }
+    p = pd->newkey;
+    q = strstr(p, " (");
+    printf("],\"fingerprint\":");
+    json_string(p, 0 != q ? (size_t)(q - p) : (size_t)-1);
+    printf(",\"type\":");
+    if (0 != q)
+        json_string(q + 2, strcspn(q + 2, ")"));
+    else
+        json_string("", 0);
+    printf("}");
 }
 
 /* HOST, HOST:PORT or [HOST]:PORT as written in known_hosts */
@@ -791,6 +844,11 @@ static int do_hostkey(int argc, char *argv[])
 
     if (0 == strcmp(cmd, "list"))
     {
+        int json = 3 == argc && 0 == strcmp(argv[2], "--json");
+        if (2 != argc && !json)
+            usage();
+        if (json)
+            printf("{\"version\":1,\"requests\":[");
         if (0 == res && 0 != (d = opendir(store)))
         {
             while (0 != (e = readdir(d)))
@@ -800,6 +858,13 @@ static int do_hostkey(int argc, char *argv[])
                 snprintf(path, sizeof path, "%s/%s", store, e->d_name);
                 if (0 != pending_load(path, &pd))
                     continue;
+                if (json)
+                {
+                    if (0 != found++)
+                        putchar(',');
+                    json_pending(&pd);
+                    continue;
+                }
                 if (0 == found++)
                     printf("Host key changes waiting for a decision:\n");
                 printf("\n  %s\n    mount: %s\n    since: %s\n    known: %s\n    new:   %s\n",
@@ -807,7 +872,9 @@ static int do_hostkey(int argc, char *argv[])
             }
             closedir(d);
         }
-        if (0 == found)
+        if (json)
+            printf("]}\n");
+        else if (0 == found)
             printf("No host key changes are waiting for a decision.\n");
         else
             printf("\nAccept a new key only if you know why it changed:\n"

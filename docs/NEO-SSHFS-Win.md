@@ -44,7 +44,7 @@ Drives on `\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\` and `\\sshfs.kr\` paths are con
   ```
 
   `list` shows the changed keys that wait for a decision. `accept` shows the known and the new fingerprint, asks once more and then trusts the new key; connect the drive again. `reject` drops the request; the drive stays unavailable while the server shows that key. Accept a new key only if you know why it changed, for example because the server was reinstalled.
-- Programs can ask the user themselves and then accept without a question by passing the fingerprint that the user checked: `hostkey accept HOST[:PORT] --fingerprint SHA256:…`. If it does not match the new key, nothing changes. Without a terminal, `accept` needs `--fingerprint`.
+- Programs can ask the user themselves. `hostkey list --json` prints the requests as `{"version":1,"requests":[{"name", "mount", "drive", "since", "known": [...], "fingerprint", "type"}]}`. After the user has checked the fingerprint, `hostkey accept HOST[:PORT] --fingerprint SHA256:…` accepts without a question; if the fingerprint does not match the new key, nothing changes. Without a terminal, `accept` needs `--fingerprint`. NEO SSH-Win Manager asks this way.
 - Keys in your own `%USERPROFILE%\.ssh\known_hosts` count as well, and `accept` writes the new key there. Keys remembered on the first connection are kept in `C:\ProgramData\SSHFS-Win\hostkeys\<your SID>\`, which only SYSTEM and administrators can change, so the launcher never writes to a file that a user controls.
 - To connect without any check, as SSHFS-Win did, pass `-o StrictHostKeyChecking=no` to `sshfs-win svc` (for example in your own launcher entry).
 
