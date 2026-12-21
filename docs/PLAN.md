@@ -71,12 +71,12 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 1. [x] Prüfen, ob der Name auf GitHub, bei winget und bei Chocolatey frei ist und wie aktiv SSHFS-Win noch gepflegt wird. Ergebnisse unten.
 2. [x] Fork mit vollständiger Versionsgeschichte lokal anlegen, unverändert bauen und prüfen, dass er sich wie das Original verhält (Vergleichsbasis). Der Build braucht Cygwin, WinFsp mit Entwicklerteilen und WiX. Ergebnisse unten; Umbenennen und Push auf GitHub stehen noch aus.
 3. [x] Datei-IDs umsetzen. Ergebnisse unten.
-4. [ ] Installer bauen.
-5. [ ] Testen:
+4. [x] Installer bauen. Ergebnisse unten.
+5. [x] Testen (Ergebnisse unten):
    - `fsutil file queryfileid` zeigt unterschiedliche IDs ungleich 0,
-   - Einbinden über den Explorer,
+   - Einbinden über den Explorer bzw. den WinFsp-Launcher (`net use \\sshfs.kr\…`),
    - Einbinden über den NEO SSH-Win Manager,
-   - eine Claude-Code-Sitzung direkt auf dem Laufwerk.
+   - eine Claude-Code-Sitzung direkt auf dem Laufwerk. Dabei fiel ein zweiter Fehler auf („existiert bereits“ kam als „Zugriff verweigert“ an), behoben mit `patches/41-exists-errno.patch`.
 
 ## Ergebnisse
 
@@ -128,11 +128,39 @@ Pflegezustand:
   - Die Tabelle wächst mit jedem Pfad, der während der Einbindung auftaucht (Pfadlänge plus rund 50 Byte je Eintrag); über das Laufwerk gelöschte Dateien werden entfernt.
 - **Offene Beobachtung:** Im allerersten Testlauf wurde einmal eine Nummer übersprungen (`/a.txt` bekam 3 statt 2). In fünf weiteren Läufen, darunter zwei auf nie benutzten Laufwerksbuchstaben und mit einer Testversion, die jedes Vergeben und Verwerfen ausgibt, trat das nicht wieder auf; verworfen wurden dort nur die erwarteten Nummern. Alle Prüfungen jenes Laufs waren grün. Vermutlich hat Windows das neue Laufwerk einmal abgetastet; beim Test mit Explorer und NEO SSH-Win Manager (Schritt 5) darauf achten.
 
+### Schritt 4: Installer (2026-12-21)
+
+- **Pakete:** `make` baut zwei MSI mit gleichem Inhalt, `.build/x64/dist/neosshfs-win-<Version>-x64-de.msi` und `…-en.msi` (Texte in `installer/neo_de-de.wxl` und `installer/neo_en-us.wxl`). Produktname „NEO SSHFS-Win 2026.1 (x64)“, Hersteller „G. Krebs IT Service“, eigene UpgradeCodes (x64 `BA3F7449-9044-41FA-BA72-B6A38E815EA2`, x86 `E9F8C19A-68F9-4A94-B2A5-0BFBDA8F870D`). Ordner `SSHFS-Win`, Registry-Schlüssel `HKLM\Software\SSHFS-Win` und die Launcher-Einträge bleiben wie bei SSHFS-Win. Zusätzlich wird `NEO-SSHFS-Win.txt` installiert (Herkunft und Änderungen, GPL). Dialogbild `art/wixdialog-NEO.bmp`.
+- **Ersetzen:** Die Upgrade-Tabelle erkennt SSHFS-Win (beide Architekturen, jede Version) und ältere oder gleich alte NEO-Builds; eine neuere NEO-Version blockiert. `RemoveExistingProducts` steht direkt nach `InstallInitialize`, damit ein Fehler SSHFS-Win wiederherstellt. Vorher darf keine verzögerte Aktion stehen (sonst Fehler 2613, ICE63).
+- **Eigene Aktionen** (`installer/NeoCustomActions.cs`, C# 5 für das .NET-Framework-4-`csc.exe`, mit DTF/`MakeSfxCA` aus dem WiX-SDK verpackt):
+  - `NeoCheckKeep`: Mit `KEEP_SSHFSWIN=1` und installiertem SSHFS-Win endet Setup mit 1602, ohne etwas zu ändern.
+  - `NeoDetectMounts`: füllt die Seite „SSHFS-Win ersetzen“ mit den verbundenen Laufwerken (sshfs-Prozesse aus dem SSHFS-Win-Ordner, dazu die Instanzen des WinFsp-Launchers aus `launchctl list`).
+  - `NeoStopProcesses` (sofort, vor `InstallValidate`): stoppt Launcher-Instanzen der Klassen `sshfs`, `sshfs.r`, `sshfs.k`, `sshfs.kr` über `launchctl stop` (das dürfen laut Launcher-Einstellung `D:P(A;;RPWPLC;;;WD)` alle Benutzer, auch ohne Adminrechte; die Prozesse selbst laufen als SYSTEM) und beendet dann `sshfs.exe`, `sshfs-win.exe` und `ssh.exe` aus den SSHFS-Win-Ordnern.
+- **Seite „SSHFS-Win ersetzen“** zwischen Willkommen und Funktionsauswahl, nur wenn SSHFS-Win installiert ist; Knopf „Ersetzen“ bzw. „Replace“.
+- **Makefile:** neue Produktvariablen, Ziel `$(Status)/ca` für die eigenen Aktionen, `light` je Sprache, `make rollbacktest` für ein Testpaket, das nach dem Kopieren der Dateien absichtlich scheitert. Die Warnungen ICE40 (REINSTALLMODE) und ICE61 (gleiche Version wird ersetzt) sind gewollt. Signieren schlägt ohne Zertifikat fehl; das Paket wird trotzdem gebaut.
+
+### Schritt 5: Tests (2026-12-21)
+
+- **Seite „SSHFS-Win ersetzen“** (deutsch und englisch, ohne Adminrechte über die Oberfläche geklickt): zeigt „SSHFS-Win 2021 (x64) 3.5.20357“ und die vier damals verbundenen Laufwerke J:, L:, R:, S:; Zurück, Ersetzen und Abbrechen funktionieren; Abbrechen endet mit 1602.
+- **`KEEP_SSHFSWIN=1`:** mit Oberfläche und still (`/qn`, mit Adminrechten) Ende mit 1602 vor jeder Änderung; SSHFS-Win und laufende Laufwerke unverändert. Still ohne Adminrechte verweigert Windows die Installation schon vorher (1625).
+- **Rollback-Test** (`make rollbacktest`, still mit Adminrechten): Setup stoppt die Laufwerke, entfernt SSHFS-Win, kopiert die neuen Dateien und scheitert dann absichtlich (1603). Danach ist SSHFS-Win wieder installiert, mit byte-gleichen Dateien und denselben Launcher-Einträgen.
+- **Installation** (still, mit Adminrechten): Exit 0. In der Programmliste steht nur noch „NEO SSHFS-Win 2026.1 (x64)“ von „G. Krebs IT Service“. Alle 19 Programmdateien sind byte-gleich mit dem Build, die Launcher-Einträge unverändert. Eine Altlast von früher bleibt im Ordner liegen, weil sie nicht zum Paket gehört: `sshfs.exe.stackdump` (Absturz des alten sshfs vom 2026-04-07).
+- **Datei-ID-Test** mit der installierten `sshfs.exe`: 17 von 17.
+- **WinFsp-Launcher:** `net use X: \\sshfs.kr\Administrator@127.0.0.1!2222\cygdrive\c\…\remote` gegen den Test-Server verbindet; Datei-IDs ungleich 0. `launchctl list` liefert `OK` und je Zeile „Klasse Instanz“; `launchctl stop` ohne Adminrechte beendet die Instanz, das Laufwerk verschwindet.
+- **NEO SSH-Win Manager:** `SSHFSController().mount()` aus `C:\repos\neosshwinmanager_full` (Schlüssel-Anmeldung, Test-Benutzerprofil) bindet über die installierte `sshfs.exe` ein; Datei-IDs eindeutig und ungleich 0; das echte `~/.ssh/known_hosts` blieb unverändert.
+- **Claude-Code-Sitzung** (Claude Code 2.1.353, `claude -p` mit Read/Write/Edit):
+  - Im Wurzelordner eines Laufwerks arbeitet Claude Code grundsätzlich nicht („root of a drive or network share“), unabhängig von sshfs. Tests deshalb in einem Unterordner.
+  - Mit der installierten Version (nur Patch 40) scheiterte das Write-Werkzeug mit `EPERM: operation not permitted, mkdir 'X:\claude-ordner'`, weil der Ordner schon existierte (siehe Patch 41).
+  - Mit Patch 41: Datei in neuem Unterordner anlegen, lesen, zweimal bearbeiten, lesen – „OK eins/ZWEI/DREI“; danach neue Datei in vorhandenem Ordner anlegen und vorhandene Datei überschreiben – ebenfalls OK.
+- **Patch 41 („existiert bereits“):** SFTP v3 kennt keinen Fehler „existiert bereits“; `mkdir` auf einen vorhandenen Ordner und exklusives Anlegen einer vorhandenen Datei enden mit `SSH_FX_FAILURE` → EPERM → Windows-Fehler 5. Unter Linux fällt das nicht auf, weil der Kernel vorher selbst nachsieht. Patch 41 meldet EEXIST, wenn der Pfad existiert (bei `open` aus dem ohnehin mitgeschickten `stat`). Test (`CreateDirectoryW`/`CreateFileW CREATE_NEW`): vorhandener Ordner → 183, vorhandene Datei → 80, Ordner in schreibgeschütztem Ordner → weiterhin 5. Upstream-sshfs hat seit 3.7.2 eine ähnliche Korrektur nur für `mkdir` (dfd4cba), die aber jeden EPERM in EEXIST verwandelt, auch echte Rechtefehler.
+- **Hinweis für eigene Tests:** Wer `sshfs.exe` direkt startet, muss dessen `bin`-Ordner vorne in den `PATH` setzen (wie der Manager); sonst nimmt sshfs das Windows-eigene OpenSSH.
+
 ### Build-Hinweise
 
-- **Branches:** `master` ist ein unveränderter Spiegel von `upstream/master`. `main` ist die Entwicklungslinie von NEO SSHFS-Win, Arbeitszweige gehen von `main` ab (Schritt 3: `fileid`).
+- **Branches:** `master` ist ein unveränderter Spiegel von `upstream/master`. `main` ist die Entwicklungslinie von NEO SSHFS-Win, Arbeitszweige gehen von `main` ab (Schritt 3: `fileid`, Schritte 4 und 5: `installer`).
+- **Anleitung für Benutzer** (Installation, still, `KEEP_SSHFSWIN`, Rückweg zu SSHFS-Win, Bauen): [`docs/NEO-SSHFS-Win.md`](NEO-SSHFS-Win.md).
 - **Datei-ID-Test:** nach dem Build in PowerShell `.\tests\fileid-test.ps1` aufrufen (optional `-Sshfs <Pfad>`, `-ExtraOptions '-odir_cache=no'`). Der Test startet einen vorübergehenden SFTP-Server aus Cygwin nur auf 127.0.0.1:2222, bindet ein, prüft und räumt wieder auf; er installiert nichts. Der Rückgabewert ist die Zahl der fehlgeschlagenen Prüfungen.
-- **Änderungen an sshfs:** In einem Clone des Submoduls die Patches `00`–`30` anwenden und als Basis-Commit festhalten, darauf ändern, dann mit `git format-patch -1 --stdout --no-signature > patches/40-fileid.patch` exportieren. Das Makefile wendet alle Patches beim Build mit `patch --binary -p1` an.
+- **Änderungen an sshfs:** In einem Clone des Submoduls (mit `core.autocrlf=false` **vor** dem Auschecken) die Patches `00`–`30` mit `patch --binary -p1` anwenden und als Basis-Commit festhalten, die NEO-Patches ab `40` mit `git am` darauf, dann ändern und mit `git format-patch -1 --stdout --no-signature > patches/4x-name.patch` exportieren. Das Makefile wendet alle Patches beim Build in Namensreihenfolge mit `patch --binary -p1` an.
 - Den Build in einer Cygwin-Shell starten (z. B. aus PowerShell: `C:\tools\cygwin\bin\bash.exe -lc "cd /cygdrive/c/repos/neosshfs-win && WIX=C:/tools/wix314 make"`), nicht aus Git Bash: Dessen `MSYSTEM=MINGW64` lässt meson abbrechen.
 - `make clean` führt `git clean -dffx` aus und löscht alle nicht eingecheckten Dateien, auch eine nicht eingecheckte `docs/PLAN.md`. Zum Aufräumen nur `.build` löschen.
 - Im Repository gilt `core.autocrlf=false` (systemweit ist bei Git für Windows `true` eingestellt). Sonst bekämen Patches und Skripte Windows-Zeilenenden.

@@ -1,3 +1,16 @@
+# NEO SSHFS-Win
+
+**NEO SSHFS-Win** is a drop-in replacement for SSHFS-Win, based on it and on SSHFS. It installs into the same folder, provides the same programs and options and serves the same `\\sshfs\...` paths. It differs in two ways:
+
+- every file and folder has a unique, non-zero **file ID** (SSHFS-Win reports 0, which makes programs such as Claude Code refuse to work on the drive);
+- creating a folder or file that **already exists** reports "already exists" instead of "access denied", so tools built on Node.js can write to the drive.
+
+The installer replaces an installed SSHFS-Win in one step that is undone if it fails, and shows which connected drives it disconnects. See [docs/NEO-SSHFS-Win.md](docs/NEO-SSHFS-Win.md) for the changes, installation, the way back to SSHFS-Win and building.
+
+The README of SSHFS-Win follows unchanged.
+
+---
+
 <h1 align="center">
     <img src="art/sshfs-glow.png" width="256"/>
     <br/>
