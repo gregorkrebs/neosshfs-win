@@ -70,7 +70,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 
 1. [x] Prüfen, ob der Name auf GitHub, bei winget und bei Chocolatey frei ist und wie aktiv SSHFS-Win noch gepflegt wird. Ergebnisse unten.
 2. [x] Fork mit vollständiger Versionsgeschichte lokal anlegen, unverändert bauen und prüfen, dass er sich wie das Original verhält (Vergleichsbasis). Der Build braucht Cygwin, WinFsp mit Entwicklerteilen und WiX. Ergebnisse unten; Umbenennen und Push auf GitHub stehen noch aus.
-3. [ ] Datei-IDs umsetzen.
+3. [x] Datei-IDs umsetzen. Ergebnisse unten.
 4. [ ] Installer bauen.
 5. [ ] Testen:
    - `fsutil file queryfileid` zeigt unterschiedliche IDs ungleich 0,
@@ -115,8 +115,24 @@ Pflegezustand:
 - **Verhalten:** Beide `sshfs.exe` (installiert: sshfs 3.5.2, Fork: sshfs 3.7.1) wurden direkt mit den Optionen des NEO SSH-Win Managers gegen einen vorübergehenden lokalen SFTP-Server eingebunden, ohne etwas zu installieren. Ergebnis: gleiche Verzeichnisliste, Anlegen, Umbenennen, Lesen und Löschen funktionieren, gleiche Startmeldung „The service sshfs has been started.“. Beide melden für **jede** Datei und jeden Ordner die Datei-ID `0x0000000000000000`, sowohl über `fsutil file queryfileid` als auch über `GetFileInformationByHandle`. Das Problem ist damit reproduziert.
 - **Noch nicht verglichen:** Einbinden über den Explorer bzw. den WinFsp-Launcher (`\\sshfs\…`). Dafür muss das Paket installiert sein; das passiert in Schritt 5 mit dem neuen Installer.
 
+### Schritt 3: Datei-IDs (2026-12-21)
+
+- **Umsetzung:** neue Patch-Datei `patches/40-fileid.patch` für sshfs, im selben Format wie die vier vorhandenen Patches. Sie fügt die Dateien `fileid.c`/`fileid.h` hinzu (rund 360 Zeilen), trägt `fileid.c` in `meson.build` ein und hängt die neue Schicht in `sshfs.c` mit drei Zeilen ein. Das Submodul bleibt unverändert auf libfuse/sshfs 3.7.1.
+- **Funktionsweise:** `fileid.c` liegt als eigene Schicht über allen anderen (auch über dem Verzeichnis-Cache von sshfs), ähnlich wie `cache.c`. Eine Tabelle ordnet jedem Pfad eine Nummer zu: `/` hat 1, alle anderen Pfade bekommen der Reihe nach 2, 3, … in der Reihenfolge, in der sie zum ersten Mal auftauchen; vergebene Nummern werden nie wieder verwendet. `rename` verschiebt die Nummer, bei Ordnern auch die aller Einträge darunter; ein ersetztes Ziel verliert seine Nummer. `unlink`, `rmdir`, ein `getattr` mit „existiert nicht“ und erfolgreiches Neuanlegen auf einem bekannten Pfad verwerfen die Nummer. WinFsps Abfrage `<symlink>/.` bekommt die Nummer des Symlinks. Nur das Umbenennen eines Ordners durchsucht die ganze Tabelle, alles andere ist ein einzelner Zugriff.
+- **Geprüft im WinFsp-Quelltext (v2.2):** WinFsp übernimmt `st_ino` unverändert als Datei-ID (`FileInfo->IndexNumber = stbuf.st_ino`), wertet `use_ino` nicht aus und ruft für Verzeichniseinträge `getattr` auf, weil sshfs die WinFsp-Fähigkeit `FSP_FUSE_CAP_READDIR_PLUS` nicht anmeldet.
+- **Test:** `tests/fileid-test.ps1`, 17 Prüfungen. Mit dem Fork bestehen alle 17, auch mit `-odir_cache=no`. Mit dem installierten Original schlagen die 8 ID-Prüfungen fehl, weil überall 0 steht; die übrigen 9 bestehen dort nur, weil 0 gleich 0 ist. Dateioperationen und die Startmeldung „The service sshfs has been started.“ sind bei beiden gleich.
+- **Bekannte Grenzen:**
+  - Die Nummern gelten für die Dauer einer Einbindung; nach erneutem Einbinden wird neu nummeriert. Das entspricht der Festlegung.
+  - Änderungen, die andere direkt auf dem Server machen, bemerkt sshfs erst, wenn es sie sieht: bei einem `getattr` mit „existiert nicht“ (nach Ablauf des Verzeichnis-Caches, Standard 20 s) oder beim Neuanlegen über das Laufwerk. Bis dahin behält eine auf dem Server ersetzte Datei ihre alte Nummer. Echte Inode-Nummern vom Server (optional, später) würden das lösen.
+  - Harte Links bekommen getrennte Nummern, wie bei libfuse ohne `use_ino`.
+  - Die Tabelle wächst mit jedem Pfad, der während der Einbindung auftaucht (Pfadlänge plus rund 50 Byte je Eintrag); über das Laufwerk gelöschte Dateien werden entfernt.
+- **Offene Beobachtung:** Im allerersten Testlauf wurde einmal eine Nummer übersprungen (`/a.txt` bekam 3 statt 2). In fünf weiteren Läufen, darunter zwei auf nie benutzten Laufwerksbuchstaben und mit einer Testversion, die jedes Vergeben und Verwerfen ausgibt, trat das nicht wieder auf; verworfen wurden dort nur die erwarteten Nummern. Alle Prüfungen jenes Laufs waren grün. Vermutlich hat Windows das neue Laufwerk einmal abgetastet; beim Test mit Explorer und NEO SSH-Win Manager (Schritt 5) darauf achten.
+
 ### Build-Hinweise
 
+- **Branches:** `master` ist ein unveränderter Spiegel von `upstream/master`. `main` ist die Entwicklungslinie von NEO SSHFS-Win, Arbeitszweige gehen von `main` ab (Schritt 3: `fileid`).
+- **Datei-ID-Test:** nach dem Build in PowerShell `.\tests\fileid-test.ps1` aufrufen (optional `-Sshfs <Pfad>`, `-ExtraOptions '-odir_cache=no'`). Der Test startet einen vorübergehenden SFTP-Server aus Cygwin nur auf 127.0.0.1:2222, bindet ein, prüft und räumt wieder auf; er installiert nichts. Der Rückgabewert ist die Zahl der fehlgeschlagenen Prüfungen.
+- **Änderungen an sshfs:** In einem Clone des Submoduls die Patches `00`–`30` anwenden und als Basis-Commit festhalten, darauf ändern, dann mit `git format-patch -1 --stdout --no-signature > patches/40-fileid.patch` exportieren. Das Makefile wendet alle Patches beim Build mit `patch --binary -p1` an.
 - Den Build in einer Cygwin-Shell starten (z. B. aus PowerShell: `C:\tools\cygwin\bin\bash.exe -lc "cd /cygdrive/c/repos/neosshfs-win && WIX=C:/tools/wix314 make"`), nicht aus Git Bash: Dessen `MSYSTEM=MINGW64` lässt meson abbrechen.
 - `make clean` führt `git clean -dffx` aus und löscht alle nicht eingecheckten Dateien, auch eine nicht eingecheckte `docs/PLAN.md`. Zum Aufräumen nur `.build` löschen.
 - Im Repository gilt `core.autocrlf=false` (systemweit ist bei Git für Windows `true` eingestellt). Sonst bekämen Patches und Skripte Windows-Zeilenenden.
@@ -125,5 +141,6 @@ Pflegezustand:
 
 - **Ort und Sichtbarkeit des Forks:** entschieden, siehe Schritt 2.
 - **Basis:** `master` von SSHFS-Win (2021.1 Beta2 plus 30 Commits, sshfs 3.7.1). Verglichen wird mit dem unverändert gebauten `master` und mit dem hier installierten SSHFS-Win 3.5.20357.
-- **Wohin die sshfs-Änderungen kommen (Schritt 3):** wie upstream als Patch-Datei in `patches/`, als eigener Fork von libfuse/sshfs im Submodul oder als Subtree im selben Repository. Wird vor Schritt 3 entschieden.
+- **Wohin die sshfs-Änderungen kommen:** entschieden – als Patch-Dateien in `patches/`, wie upstream (siehe Schritt 3).
+- **Später:** Mit der WinFsp-Fähigkeit `FSP_FUSE_CAP_READDIR_PLUS` könnte WinFsp die Attribute direkt aus `readdir` übernehmen statt für jeden Eintrag `getattr` aufzurufen. Das wäre schneller beim Auflisten großer Ordner; die Datei-IDs aus `readdir` sind dafür schon vorbereitet.
 - **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte.

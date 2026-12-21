@@ -1,0 +1,447 @@
+From 1bbc2642a41796eec4d0c2d0adce96cab0efcab3 Mon Sep 17 00:00:00 2001
+From: Gregor Krebs <github@gregorkrebs.de>
+Date: Mon, 21 Dec 2026 01:08:03 +0100
+Subject: [PATCH] Report stable, non-zero file IDs (st_ino)
+
+SFTP does not transfer inode numbers, so sshfs reported st_ino = 0 for
+every file. WinFsp passes st_ino through as the Windows file ID, so all
+files on an SSHFS-Win drive had the file ID 0 (fsutil file queryfileid),
+and programs that identify files by their ID refuse to work on such
+drives.
+
+Add a layer on top of all other operations (fileid.c) that gives every
+path a unique, non-zero number for the lifetime of the mount, as libfuse
+does on Linux: rename keeps the number, deleting and re-creating a file
+gives a new one, and getattr and readdir report the same number.
+
+Part of NEO SSHFS-Win.
+---
+ fileid.c    | 364 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ fileid.h    |  11 ++
+ meson.build |   2 +-
+ sshfs.c     |   3 +
+ 4 files changed, 379 insertions(+), 1 deletion(-)
+ create mode 100644 fileid.c
+ create mode 100644 fileid.h
+
+diff --git a/fileid.c b/fileid.c
+new file mode 100644
+index 0000000..275e073
+--- /dev/null
++++ b/fileid.c
+@@ -0,0 +1,364 @@
++/*
++    Stable file IDs (inode numbers) for sshfs
++    Copyright (C) 2026  The NEO SSHFS-Win authors
++
++    This program can be distributed under the terms of the GNU GPL.
++    See the file COPYING.
++
++    SFTP does not transfer inode numbers, so sshfs leaves st_ino at 0.
++    On Linux, libfuse hides this by numbering the nodes itself.  WinFsp
++    instead passes st_ino through as the Windows file ID (IndexNumber),
++    so every file on an sshfs drive had the file ID 0, and programs that
++    identify files by their ID could not tell them apart.
++
++    This layer wraps all other operations and gives every path a unique,
++    non-zero number for the lifetime of the mount, like libfuse does:
++
++    - The root directory is 1; other paths are numbered from 2 upwards in
++      the order in which they are first seen.  Numbers are never reused.
++    - getattr and readdir report the same number for the same path.
++    - rename moves the number to the new path, together with the numbers
++      of everything below a renamed directory.  A replaced target loses
++      its number.
++    - unlink and rmdir drop the number, so a file that is deleted and
++      created again gets a new one.  The same happens when a known path
++      turns out to be gone (getattr fails with ENOENT) or is created anew
++      (create, mknod, mkdir, symlink or link succeed on it), which covers
++      changes made on the server behind sshfs's back.
++
++    Only renaming a directory has to look at the whole table; all other
++    operations look up a single path.  Each number belongs to at most one
++    path, because numbers are only ever handed out new or moved.
++*/
++
++#include "fileid.h"
++#include <stdio.h>
++#include <stdint.h>
++#include <string.h>
++#include <errno.h>
++#include <sys/stat.h>
++#include <glib.h>
++#include <pthread.h>
++
++#define FILEID_ROOT 1
++
++struct fileid {
++	struct fuse_operations *next_oper;
++	GHashTable *table;	/* path -> struct fileid_node */
++	uint64_t next_id;
++	pthread_mutex_t lock;
++};
++
++static struct fileid fileid;
++
++struct fileid_node {
++	uint64_t id;
++	int is_dir;
++};
++
++struct fileid_dirbuf {
++	const char *path;
++	void *buf;
++	fuse_fill_dir_t filler;
++};
++
++static int is_root(const char *path)
++{
++	return path[0] == '/' && path[1] == '\0';
++}
++
++/* Is path below dir?  dir must not be the root. */
++static int is_below(const char *path, const char *dir, size_t dirlen)
++{
++	return strncmp(path, dir, dirlen) == 0 && path[dirlen] == '/';
++}
++
++/* Return the number of path, handing out a new one if it has none yet. */
++static uint64_t fileid_get(const char *path, mode_t mode)
++{
++	struct fileid_node *node;
++	uint64_t id;
++
++	pthread_mutex_lock(&fileid.lock);
++	node = g_hash_table_lookup(fileid.table, path);
++	if (node == NULL) {
++		node = g_new0(struct fileid_node, 1);
++		node->id = fileid.next_id++;
++		g_hash_table_insert(fileid.table, g_strdup(path), node);
++	}
++	if (mode & S_IFMT)
++		node->is_dir = S_ISDIR(mode);
++	id = node->id;
++	pthread_mutex_unlock(&fileid.lock);
++
++	return id;
++}
++
++/*
++ * WinFsp asks for "<symlink>/." to find out whether a symlink points to a
++ * directory.  Give "x/." the number of "x" instead of a number of its own,
++ * without touching what is known about "x".
++ */
++static int is_slashdot(const char *path)
++{
++	size_t len = strlen(path);
++	return len >= 2 && path[len - 2] == '/' && path[len - 1] == '.';
++}
++
++static uint64_t fileid_get_slashdot(const char *path)
++{
++	size_t len = strlen(path);
++	char *base = len == 2 ? g_strdup("/") : g_strndup(path, len - 2);
++	uint64_t id = fileid_get(base, 0);
++
++	g_free(base);
++	return id;
++}
++
++static void fileid_drop(const char *path)
++{
++	if (is_root(path))
++		return;
++
++	pthread_mutex_lock(&fileid.lock);
++	g_hash_table_remove(fileid.table, path);
++	pthread_mutex_unlock(&fileid.lock);
++}
++
++static void fileid_rename(const char *from, const char *to)
++{
++	struct fileid_node *node, *moved_node;
++	GHashTableIter iter;
++	gpointer key, value;
++	GPtrArray *moved;
++	size_t fromlen;
++	guint i;
++	int is_dir;
++
++	if (is_root(from) || is_root(to) || strcmp(from, to) == 0)
++		return;
++
++	pthread_mutex_lock(&fileid.lock);
++
++	/* A replaced target loses its number */
++	g_hash_table_remove(fileid.table, to);
++
++	node = g_hash_table_lookup(fileid.table, from);
++	/* Unknown paths are rare here; treat them as possible directories */
++	is_dir = node == NULL || node->is_dir;
++	if (node != NULL) {
++		moved_node = g_new(struct fileid_node, 1);
++		*moved_node = *node;
++		g_hash_table_remove(fileid.table, from);
++		g_hash_table_replace(fileid.table, g_strdup(to), moved_node);
++	}
++
++	if (is_dir) {
++		fromlen = strlen(from);
++		moved = g_ptr_array_new();
++		g_hash_table_iter_init(&iter, fileid.table);
++		while (g_hash_table_iter_next(&iter, &key, &value)) {
++			if (!is_below(key, from, fromlen))
++				continue;
++			g_hash_table_iter_steal(&iter);
++			g_ptr_array_add(moved, g_strconcat(to, (char *) key + fromlen, NULL));
++			g_ptr_array_add(moved, value);
++			g_free(key);
++		}
++		for (i = 0; i + 1 < moved->len; i += 2)
++			g_hash_table_replace(fileid.table, g_ptr_array_index(moved, i),
++					     g_ptr_array_index(moved, i + 1));
++		g_ptr_array_free(moved, TRUE);
++	}
++
++	pthread_mutex_unlock(&fileid.lock);
++}
++
++static char *fileid_child_path(const char *dir, const char *name)
++{
++	const char *slash;
++
++	if (strcmp(name, ".") == 0)
++		return g_strdup(dir);
++	if (strcmp(name, "..") == 0) {
++		slash = strrchr(dir, '/');
++		if (slash == NULL || slash == dir)
++			return g_strdup("/");
++		return g_strndup(dir, slash - dir);
++	}
++	return g_strconcat(is_root(dir) ? "" : dir, "/", name, NULL);
++}
++
++static void *fileid_init(struct fuse_conn_info *conn,
++			 struct fuse_config *cfg)
++{
++	void *res = NULL;
++
++	if (fileid.next_oper->init)
++		res = fileid.next_oper->init(conn, cfg);
++
++	/* File IDs are kept per path, so every request needs one */
++	cfg->nullpath_ok = 0;
++
++	return res;
++}
++
++static int fileid_getattr(const char *path, struct stat *stbuf,
++			  struct fuse_file_info *fi)
++{
++	int err = fileid.next_oper->getattr(path, stbuf, fi);
++
++	if (path == NULL)
++		return err;
++	if (is_slashdot(path)) {
++		/* "x/." failing says nothing about "x" (e.g. a dangling symlink) */
++		if (!err)
++			stbuf->st_ino = fileid_get_slashdot(path);
++		return err;
++	}
++	if (!err)
++		stbuf->st_ino = fileid_get(path, stbuf->st_mode);
++	else if (err == -ENOENT)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_dirfill(void *buf, const char *name,
++			  const struct stat *stbuf, off_t off,
++			  enum fuse_fill_dir_flags flags)
++{
++	struct fileid_dirbuf *db = (struct fileid_dirbuf *) buf;
++	struct stat st;
++	char *path;
++
++	if (stbuf == NULL)
++		return db->filler(db->buf, name, stbuf, off, flags);
++
++	st = *stbuf;
++	path = fileid_child_path(db->path, name);
++	st.st_ino = fileid_get(path, st.st_mode);
++	g_free(path);
++
++	return db->filler(db->buf, name, &st, off, flags);
++}
++
++static int fileid_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
++			  off_t offset, struct fuse_file_info *fi,
++			  enum fuse_readdir_flags flags)
++{
++	struct fileid_dirbuf db;
++
++	if (path == NULL)
++		return fileid.next_oper->readdir(path, buf, filler, offset,
++						 fi, flags);
++
++	db.path = path;
++	db.buf = buf;
++	db.filler = filler;
++	return fileid.next_oper->readdir(path, &db, fileid_dirfill, offset,
++					 fi, flags);
++}
++
++static int fileid_mknod(const char *path, mode_t mode, dev_t rdev)
++{
++	int err = fileid.next_oper->mknod(path, mode, rdev);
++	if (!err)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_mkdir(const char *path, mode_t mode)
++{
++	int err = fileid.next_oper->mkdir(path, mode);
++	if (!err)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_create(const char *path, mode_t mode,
++			 struct fuse_file_info *fi)
++{
++	int err = fileid.next_oper->create(path, mode, fi);
++	if (!err)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_symlink(const char *from, const char *to)
++{
++	int err = fileid.next_oper->symlink(from, to);
++	if (!err)
++		fileid_drop(to);
++	return err;
++}
++
++static int fileid_link(const char *from, const char *to)
++{
++	int err = fileid.next_oper->link(from, to);
++	if (!err)
++		fileid_drop(to);
++	return err;
++}
++
++static int fileid_unlink(const char *path)
++{
++	int err = fileid.next_oper->unlink(path);
++	if (!err)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_rmdir(const char *path)
++{
++	int err = fileid.next_oper->rmdir(path);
++	if (!err)
++		fileid_drop(path);
++	return err;
++}
++
++static int fileid_rename_op(const char *from, const char *to,
++			    unsigned int flags)
++{
++	int err = fileid.next_oper->rename(from, to, flags);
++	if (!err)
++		fileid_rename(from, to);
++	return err;
++}
++
++struct fuse_operations *fileid_wrap(struct fuse_operations *oper)
++{
++	static struct fuse_operations fileid_oper;
++	struct fileid_node *root;
++
++	fileid.next_oper = oper;
++
++	/* Pass everything through, then hook the operations that matter */
++	fileid_oper = *oper;
++	fileid_oper.init    = fileid_init;
++	fileid_oper.getattr = oper->getattr ? fileid_getattr : NULL;
++	fileid_oper.readdir = oper->readdir ? fileid_readdir : NULL;
++	fileid_oper.mknod   = oper->mknod ? fileid_mknod : NULL;
++	fileid_oper.mkdir   = oper->mkdir ? fileid_mkdir : NULL;
++	fileid_oper.create  = oper->create ? fileid_create : NULL;
++	fileid_oper.symlink = oper->symlink ? fileid_symlink : NULL;
++	fileid_oper.link    = oper->link ? fileid_link : NULL;
++	fileid_oper.unlink  = oper->unlink ? fileid_unlink : NULL;
++	fileid_oper.rmdir   = oper->rmdir ? fileid_rmdir : NULL;
++	fileid_oper.rename  = oper->rename ? fileid_rename_op : NULL;
++
++	pthread_mutex_init(&fileid.lock, NULL);
++	fileid.table = g_hash_table_new_full(g_str_hash, g_str_equal,
++					     g_free, g_free);
++	if (fileid.table == NULL) {
++		fprintf(stderr, "failed to create file ID table\n");
++		return NULL;
++	}
++
++	root = g_new0(struct fileid_node, 1);
++	root->id = FILEID_ROOT;
++	root->is_dir = 1;
++	g_hash_table_insert(fileid.table, g_strdup("/"), root);
++	fileid.next_id = FILEID_ROOT + 1;
++
++	return &fileid_oper;
++}
+diff --git a/fileid.h b/fileid.h
+new file mode 100644
+index 0000000..5d808a1
+--- /dev/null
++++ b/fileid.h
+@@ -0,0 +1,11 @@
++/*
++    Stable file IDs (inode numbers) for sshfs
++    Copyright (C) 2026  The NEO SSHFS-Win authors
++
++    This program can be distributed under the terms of the GNU GPL.
++    See the file COPYING.
++*/
++
++#include <fuse.h>
++
++struct fuse_operations *fileid_wrap(struct fuse_operations *oper);
+diff --git a/meson.build b/meson.build
+index 6bf3aae..0678f0f 100644
+--- a/meson.build
++++ b/meson.build
+@@ -32,7 +32,7 @@ cfg = configuration_data()
+ cfg.set_quoted('PACKAGE_VERSION', meson.project_version())
+ 
+ include_dirs = [ include_directories('.') ]
+-sshfs_sources = ['sshfs.c', 'cache.c']
++sshfs_sources = ['sshfs.c', 'cache.c', 'fileid.c']
+ if target_machine.system() == 'darwin'
+   cfg.set_quoted('IDMAP_DEFAULT', 'user')
+   sshfs_sources += [ 'compat/fuse_opt.c', 'compat/darwin_compat.c' ]
+diff --git a/sshfs.c b/sshfs.c
+index 5c23aec..b90cdb0 100644
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -52,6 +52,7 @@
+ #endif
+ 
+ #include "cache.h"
++#include "fileid.h"
+ 
+ #ifndef MAP_LOCKED
+ #  define MAP_LOCKED 0
+@@ -4382,6 +4383,8 @@ int main(int argc, char *argv[])
+ 		sshfs.op = cache_wrap(&sshfs_oper);
+ 	else
+ 		sshfs.op = &sshfs_oper;
++	if (sshfs.op != NULL)
++		sshfs.op = fileid_wrap(sshfs.op);
+ 	fuse = fuse_new(&args, sshfs.op,
+ 			sizeof(struct fuse_operations), NULL);
+ 	if(fuse == NULL)
