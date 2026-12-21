@@ -1,0 +1,53 @@
+From c56c5fb0e7bce4ed70410484d34f3b7e218dc9a2 Mon Sep 17 00:00:00 2001
+From: Gregor Krebs <github@gregorkrebs.de>
+Date: Mon, 21 Dec 2026 05:26:45 +0100
+Subject: [PATCH] Destroy condition variables when they are no longer used
+
+On Linux pthread_cond_destroy() does nothing, so sshfs never called it
+for the condition variables of open files, read chunks and synchronous
+writes. On Cygwin every condition variable owns Windows handles: writing
+and reading 1000 small files left 15000 handles open in sshfs.exe. The
+number grew until the mount was closed.
+
+Found by TongLi-Galaxy, see
+https://redirect.github.com/winfsp/sshfs-win/pull/478
+---
+ sshfs.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/sshfs.c b/sshfs.c
+index ba37e09..2269e65 100644
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -1430,6 +1430,7 @@ static void chunk_free(struct read_chunk *chunk)
+ 		buf_free(&rreq->data);
+ 		g_free(rreq);
+ 	}
++	pthread_cond_destroy(&chunk->sio.finished);
+ 	g_free(chunk);
+ }
+ 
+@@ -2862,6 +2863,7 @@ static int sshfs_open_common(const char *path, mode_t mode,
+ 			}
+ 			pthread_mutex_unlock(&sshfs.lock);
+ 		}
++		pthread_cond_destroy(&sf->write_finished);
+ 		g_free(sf);
+ 	}
+ 	buf_free(&buf);
+@@ -2947,6 +2949,7 @@ static int sshfs_release(const char *path, struct fuse_file_info *fi)
+ 		}
+ 		pthread_mutex_unlock(&sshfs.lock);
+ 	}
++	pthread_cond_destroy(&sf->write_finished);
+ 	g_free(sf);
+ 	return 0;
+ }
+@@ -3315,6 +3318,7 @@ static int sshfs_sync_write(struct sshfs_file *sf, const char *wbuf,
+ 	while (sio.num_reqs)
+ 	       pthread_cond_wait(&sio.finished, &sshfs.lock);
+ 	pthread_mutex_unlock(&sshfs.lock);
++	pthread_cond_destroy(&sio.finished);
+ 
+ 	if (!err)
+ 		err = sio.error;
