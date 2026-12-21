@@ -1,6 +1,6 @@
 # NEO SSHFS-Win
 
-NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp/sshfs-win). It installs into the same folder (`C:\Program Files\SSHFS-Win`), ships the same programs (`bin\sshfs.exe`, `bin\sshfs-win.exe`) with the same options, and serves the same network paths (`\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\`, `\\sshfs.kr\`). Programs and drive mappings that work with SSHFS-Win keep working. It still needs [WinFsp](https://winfsp.dev).
+NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp/sshfs-win). It installs into the same folder (`C:\Program Files\SSHFS-Win`), ships the same programs (`bin\sshfs.exe`, `bin\sshfs-win.exe`) with the same options, and serves the same network paths (`\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\`, `\\sshfs.kr\`). Programs and drive mappings that work with SSHFS-Win keep working. One difference is intended: a `\\sshfs…` drive is not connected while the server shows a host key that differs from the known one (see [Host keys](#host-keys)). It still needs [WinFsp](https://winfsp.dev).
 
 ## What is different
 
@@ -8,6 +8,9 @@ NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp
 |---|---|---|
 | File IDs | `0` for every file and folder | unique and not zero while the drive is connected |
 | Creating a folder or file that already exists | "access denied" | "already exists" |
+| Host keys (`\\sshfs…` paths) | not checked: any server is accepted | remembered on the first connection; a changed key stops the mount until you accept it |
+| Local user in the path (`LOCUSER=`) | may name any local user, whose SSH key is then used | must be the user who connects |
+| Connections that drop | the drive hangs | keepalive every 15 seconds, automatic reconnect |
 | sshfs | 3.5.2 (stable) / 3.7.1 (beta) | 3.7.1 with the changes below |
 | Cygwin, OpenSSH | 2020 | current |
 
@@ -25,6 +28,41 @@ NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp
 Both changes are patches to sshfs: [`patches/40-fileid.patch`](../patches/40-fileid.patch) and [`patches/41-exists-errno.patch`](../patches/41-exists-errno.patch).
 
 **No console windows.** When sshfs logs in with a password (`-o password_stdin`), it gives ssh a pseudo terminal, and Cygwin then needs a console for ssh that has no window. Current Cygwin creates it with `bin\cygwin-console-helper.exe`, which NEO SSHFS-Win ships. Without that program, every connection and every reconnect would open a console window (in Windows Terminal, if that is the default terminal), and closing the window would drop the connection.
+
+## Host keys
+
+Drives on `\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\` and `\\sshfs.kr\` paths are connected by the WinFsp launcher, which runs as SYSTEM. SSHFS-Win does not check the server's host key there, so anyone who can redirect the connection can pose as the server and read the password or the files. NEO SSHFS-Win checks it:
+
+- On the first connection to a server, its key is remembered. Later connections work only with the same key.
+- If the key has changed, the drive is not connected: `net use` reports system error 67 ("The network name cannot be found"), and the Windows event log (Windows Logs > Application, source "SSHFS-Win", event 11) names the server, the known and the new key, and the command to accept the new one.
+- The user who connects the drive decides, in a normal command prompt (no administrator rights needed):
+
+  ```
+  "C:\Program Files\SSHFS-Win\bin\sshfs-win.exe" hostkey list
+  "C:\Program Files\SSHFS-Win\bin\sshfs-win.exe" hostkey accept HOST[:PORT]
+  "C:\Program Files\SSHFS-Win\bin\sshfs-win.exe" hostkey reject HOST[:PORT]
+  ```
+
+  `list` shows the changed keys that wait for a decision. `accept` shows the known and the new fingerprint, asks once more and then trusts the new key; connect the drive again. `reject` drops the request; the drive stays unavailable while the server shows that key. Accept a new key only if you know why it changed, for example because the server was reinstalled.
+- Programs can ask the user themselves. `hostkey list --json` prints the requests as `{"version":1,"requests":[{"name", "mount", "drive", "since", "known": [...], "fingerprint", "type"}]}`. After the user has checked the fingerprint, `hostkey accept HOST[:PORT] --fingerprint SHA256:…` accepts without a question; if the fingerprint does not match the new key, nothing changes. Without a terminal, `accept` needs `--fingerprint`. NEO SSH-Win Manager asks this way from its next version on.
+- Keys in your own `%USERPROFILE%\.ssh\known_hosts` count as well, and `accept` writes the new key there. Keys remembered on the first connection are kept in `C:\ProgramData\SSHFS-Win\hostkeys\<your SID>\`, which only SYSTEM and administrators can change, so the launcher never writes to a file that a user controls.
+- To connect without any check, as SSHFS-Win did, pass `-o StrictHostKeyChecking=no` to `sshfs-win svc` (for example in your own launcher entry).
+
+Return codes of `sshfs-win svc` that are new in NEO SSHFS-Win; each is also logged as an event with the same number:
+
+| Code | Meaning |
+|---|---|
+| 11 | The host key has changed, or could not be checked. |
+| 12 | `LOCUSER=` in the path is not the user who connects. |
+| 13 | The folder `C:\ProgramData\SSHFS-Win\hostkeys` is missing or not safe to use (it must be a real folder that belongs to SYSTEM or Administrators). Repair or reinstall NEO SSHFS-Win. |
+
+## Other changes to sshfs-win
+
+- **Local user in the path.** With SSHFS-Win, `\\sshfs.k\otheruser=user@host` logs in with the SSH key of `otheruser`, whoever connects. NEO SSHFS-Win connects only if `LOCUSER=` is the user who connects, or if it is left out. User, host and port from the path are checked so that they can never be read as options.
+- **Connections that drop.** sshfs sends a keepalive every 15 seconds, gives up after three missed answers, reconnects automatically and stops a connection attempt after 10 seconds. After a reconnect with a password login (`\\sshfs\`, `\\sshfs.r\`), Explorer no longer hangs: SSHFS-Win lost the server's first answer after such a reconnect and waited for it forever ([`patches/00-passwd.patch`](../patches/00-passwd.patch)).
+- **Options without a local user.** `sshfs-win svc PREFIX X: -o …` passes the options to sshfs; SSHFS-Win took the first option for the name of the local user.
+
+These changes come from pull requests to SSHFS-Win by phymach ([#482](https://github.com/winfsp/sshfs-win/pull/482)) and 1208nn ([#487](https://github.com/winfsp/sshfs-win/pull/487)). NEO SSHFS-Win adds the protected key folder and the decision on changed keys.
 
 ## Installing
 
@@ -53,7 +91,7 @@ msiexec /i neosshfs-win-<version>-x64-en.msi /qn KEEP_SSHFSWIN=1
 
 1. Setup stops all running SSHFS processes from the SSHFS-Win folder, including drives connected with `net use \\sshfs...` (those are stopped through the WinFsp launcher). **Connected SSHFS drives are disconnected**; connect them again afterwards.
 2. SSHFS-Win is uninstalled and NEO SSHFS-Win is installed in the same step. If anything fails, Windows Installer restores SSHFS-Win exactly as it was.
-3. Afterwards "NEO SSHFS-Win" appears in the list of installed apps instead of "SSHFS-Win". Folder, programs, registry entries and WinFsp launcher entries keep their names and places.
+3. Afterwards "NEO SSHFS-Win" appears in the list of installed apps instead of "SSHFS-Win". Folder, programs, registry entries and WinFsp launcher entries keep their names and places. Setup also creates `C:\ProgramData\SSHFS-Win\hostkeys` for the remembered host keys.
 
 A newer NEO SSHFS-Win replaces an older one the same way.
 
@@ -76,7 +114,7 @@ A newer NEO SSHFS-Win replaces an older one the same way.
 
    or download the MSI from <https://github.com/winfsp/sshfs-win/releases>.
 
-Uninstall NEO SSHFS-Win **before** installing SSHFS-Win. The SSHFS-Win installer does not know NEO SSHFS-Win, and both would use the same folder and launcher entries. Drive mappings, SSH keys and WinFsp are not touched by either step.
+Uninstall NEO SSHFS-Win **before** installing SSHFS-Win. The SSHFS-Win installer does not know NEO SSHFS-Win, and both would use the same folder and launcher entries. Drive mappings, SSH keys and WinFsp are not touched by either step. If host keys were remembered, `C:\ProgramData\SSHFS-Win` stays after uninstalling; SSHFS-Win does not use it, so delete it if you no longer need it.
 
 ## Building
 

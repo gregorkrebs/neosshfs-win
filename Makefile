@@ -26,7 +26,9 @@ Status	= $(BldDir)/status
 # runs it hidden to own a console without a window; without it Cygwin falls back to
 # AllocConsole(), which opens a visible window (in Windows Terminal, if that is the
 # default terminal) for every ssh connection and every reconnect.
-BinExtra= ssh cygwin-console-helper #bash ls mount
+# ssh-keygen, ssh-keyscan: sshfs-win checks host keys before mounting and keeps
+# changed ones for "sshfs-win hostkey" (see sshfs-win.c).
+BinExtra= ssh cygwin-console-helper ssh-keygen ssh-keyscan #bash ls mount
 MsiName = neosshfs-win-$(MyVersion)-$(MyArch)
 # one MSI per language: <culture>:<file name suffix>
 Cultures= de-de:de en-us:en
@@ -128,7 +130,7 @@ $(Status)/ca: installer/NeoCustomActions.cs installer/CustomAction.config
 	touch $(Status)/ca
 
 $(Status)/sshfs-win: $(Status)/root sshfs-win.c
-	gcc -o $(RootDir)/bin/sshfs-win sshfs-win.c
+	gcc -Wall -o $(RootDir)/bin/sshfs-win sshfs-win.c -ladvapi32
 	strip $(RootDir)/bin/sshfs-win
 	touch $(Status)/sshfs-win
 

@@ -82,6 +82,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Danach `installer` per Fast-Forward in `main` übernommen; `main` ist jetzt der Standard-Branch auf GitHub, und die Beschreibung des Repos nennt NEO SSHFS-Win statt SSHFS-Win.
 9. [x] Aufräumen: Dateien aus früheren Installationen, die nicht zum Paket gehören, aus dem Programmordner entfernt; Konsolenfenster-Fix an echten Laufwerken nachgeprüft. Ergebnisse unten (Schritt 5).
 10. [x] Upstream-Sichtung: alle 479 Issues und PRs von SSHFS-Win gesichtet, die wichtigsten nach gregorkrebs/neosshfs-win übernommen (2026-12-21, auf Wunsch). Ergebnisse unten.
+11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft. Gepusht mit Zustimmung (2026-12-21): PR #41, im Manager gregorkrebs/NeoSSHWinManager#70; beide noch nicht gemergt. Ergebnisse unten.
 
 ## Ergebnisse
 
@@ -177,6 +178,44 @@ Pflegezustand:
 - **PRs:** #37 (upstream #486) und #39 beheben denselben Fehler mit fd 1 unterschiedlich, nur einer von beiden soll übernommen werden. #38 (upstream #487) lässt `sshfs-win svc` Optionen ohne LOCUSER annehmen. Alle drei sind sauber auf `main` übertragen, kompilieren, und alle Patches passen auf sshfs 3.7.1. Ins MSI gebaut und im Betrieb getestet sind sie noch nicht.
 - **Werkzeuge** (nicht im Repository): Daten und Skripte in `C:\tmp\neosshfs-upstream` (`all.jsonl`, `issue_spec.py`, `create_issues.py`, `create_prs.py`, `create_overview.py`, `created.json` mit der Zuordnung upstream → neu).
 
+### Schritt 11: Host-Schlüssel (2026-12-21)
+
+- **Entscheidung:** NEO prüft auf den `\\sshfs*`-Pfaden den Host-Schlüssel. Ein geänderter Schlüssel verhindert das Einbinden, bis der Benutzer entscheidet: `sshfs-win hostkey list`, `accept HOST[:PORT] [--fingerprint SHA256:…]`, `reject HOST[:PORT]`. Ein Programm wie der Manager liest die Rückfragen mit `hostkey list --json` (Format `{"version":1,"requests":[…]}`), stellt die Frage selbst und ruft dann `accept … --fingerprint` auf. Vorhandene Befehle und Optionen bleiben gleich; `hostkey` ist ein dritter Modus neben `cmd` und `svc`. `-o StrictHostKeyChecking=no` (oder `=off`) unter den Zusatzoptionen von `svc` schaltet die Prüfung ab wie bei SSHFS-Win.
+- **Übernommen** (Branch `hostkeys` von `main`, `cherry-pick -x`): upstream #482 von phymach (Keepalive und Reconnect, Härtung, Explorer-Hänger; Entwurfs-PR #39) und #487 von 1208nn (Optionen ohne LOCUSER; Entwurfs-PR #38). Den Konflikt in `do_svc` von Hand gelöst. Der README-Abschnitt aus #482 ist nicht übernommen, die README von SSHFS-Win bleibt unverändert. In der Nachricht von #487 führt der Link auf upstream #461 über `redirect.github.com`, damit beim Push nach `main` kein Verweis upstream entsteht (Commits aus Forks erzeugen dort sonst „referenced“-Einträge, siehe upstream #484). #486 (Entwurfs-PR #37) ist nicht übernommen, weil #482 denselben Fehler mit fd 1 behebt.
+- **Ablage:** Der Launcher läuft als SYSTEM und soll nie in eine Datei schreiben, die ein Benutzer kontrolliert. Deshalb zwei Dateien, beide als `UserKnownHostsFile`:
+  - `C:\ProgramData\SSHFS-Win\hostkeys\<SID>\known_hosts`: beim ersten Kontakt gemerkte Schlüssel (`accept-new`), nur SYSTEM schreibt.
+  - `%USERPROFILE%\.ssh\known_hosts` des Benutzers: SYSTEM liest nur; `hostkey accept` schreibt dort als Benutzer.
+  - OpenSSH nimmt den Schlüssel an, wenn er in irgendeiner der Dateien passt. Ein angenommener Schlüssel in der Benutzerdatei hat also Vorrang vor dem alten in der Ablage.
+- **Rechte:** Das MSI legt `SSHFS-Win` und `hostkeys` an mit `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)` (Benutzer lesen nur, legen nichts an; `InstallerVersion` 500 für `PermissionEx`). sshfs-win legt den Benutzerordner an mit SYSTEM und Administratoren Vollzugriff, der Benutzer liest und löscht. Vor jeder Nutzung prüft sshfs-win jede Ebene: echter Ordner (keine Junction), Besitzer SYSTEM oder Administratoren, sonst Rückgabecode 13. Neue Dateien bekommen von Cygwin ein ACL aus dem POSIX-Modus (ohne `noacl` in `fstab`), bei der `known_hosts` von ssh mit `Jeder:(R)`. sshfs-win setzt das ACL deshalb zurück, sodass die Datei die Rechte des Ordners erbt.
+- **Ablauf beim Einbinden** (`do_svc`): Erst prüft `ssh -G` Host, Port und `HostKeyAlias`. Dann verbindet `ssh` einmal mit denselben Dateien, `BatchMode` und allen Anmeldearten aus. Die Schlüsselprüfung kommt vor der Anmeldung, es wird kein Passwort und kein Schlüssel versucht. Bei „REMOTE HOST IDENTIFICATION HAS CHANGED“ holt `ssh-keyscan` den neuen Schlüssel noch einmal. Er wird nur behalten, wenn sein Fingerabdruck zu dem passt, den ssh gesehen hat. Ergebnis ist eine Rückfrage-Datei `pending-<name>` im Benutzerordner, ein Ereignis 11 (Anwendung, Quelle „SSHFS-Win“, über `eventcreate`) und Rückgabecode 11. Sonst startet sshfs mit `StrictHostKeyChecking=accept-new,CheckHostIP=no,UpdateHostKeys=no` und beiden Dateien. Diese Optionen stehen vor den Zusatzoptionen, und ssh nimmt jeweils den ersten Wert. Dazu kommen `ssh-keygen.exe` und `ssh-keyscan.exe` in `bin` (`BinExtra`).
+- **LOCUSER:** Ein `LOCUSER=`, das nicht der anfragende Benutzer ist, oder ein `LOCUSER=` ohne anfragenden Benutzer, während sshfs-win als SYSTEM läuft: Ereignis 12 und Rückgabecode 12.
+- **Tests** (Build, nicht installiert). SYSTEM über eine vorübergehende geplante Aufgabe, die nur feste Schritte kannte und sich selbst austrug. Test-Server auf 127.0.0.1:2222 mit drei Host-Schlüsseln A, B, C:
+  - Erstkontakt (A) bindet ein, der Schlüssel liegt danach in der Ablage. Zweites Einbinden ebenfalls.
+  - Wechsel auf B: abgelehnt, Rückgabecode 11, Ereignis 11 mit beiden Fingerabdrücken und dem genauen `accept`-Befehl, Rückfrage-Datei mit geerbten Rechten.
+  - Als Benutzer ohne Adminrechte: `list` zeigt die Rückfrage. `accept` ohne Terminal → 2, mit falschem Fingerabdruck → 1 und `known_hosts` unverändert, mit richtigem (auch ohne `SHA256:`) → 0. Die Rechte der eigenen `known_hosts` und `known_hosts.old` bleiben unverändert.
+  - Danach bindet B ein. Wechsel auf C: abgelehnt, „known“ nennt A und B. `reject` → 0, ein zweites `reject` → 1.
+  - Rückfrage im Pseudo-Terminal (Cygwin `script`): „n“ ändert nichts, „j“ nimmt an.
+  - `StrictHostKeyChecking=no` bindet trotz geändertem Schlüssel ein. Fremdes `LOCUSER` und `LOCUSER` ohne anfragenden Benutzer → 12.
+  - Ablage als Ordner eines Benutzers oder als Junction → 13. Fehlende Ablage: `list` meldet „keine“.
+  - `-osshfs_debug` zeigt, dass ssh die geplanten Optionen bekommt. Ein Benutzer ohne Adminrechte kann keine Rückfrage in die Ablage schreiben.
+  - Danach Ablage entfernt, `known_hosts` byte-genau zurückgesetzt, Test-sshd gestoppt.
+- **Installiert** (2026-12-21, mit Zustimmung, still über NEO 2026.1 mit gleicher Versionsnummer): Exit 0, neuer ProductCode `{7F800DF6-F0CA-4D90-BC4E-6536645923A9}`. Die 20 Dateien in `bin` sind byte-gleich mit dem Build. `C:\ProgramData\SSHFS-Win` und `hostkeys` gehören SYSTEM und haben die geplanten Rechte. Die Manager-Laufwerke L: und S: wurden dabei wie angekündigt getrennt.
+- **Ende-zu-Ende über den WinFsp-Launcher** (`net use X: \\sshfs.kr\…` gegen den Test-Server):
+  - Erstkontakt verbindet.
+  - Nach dem Schlüsselwechsel meldet `net use` „Systemfehler 67 – Der Netzwerkname wurde nicht gefunden“; mehr gibt der Launcher nicht weiter. Ereignis 11 nennt den Benutzer als `RECHNER\Name` und den Pfad der installierten `sshfs-win.exe`.
+  - `hostkey list --json` liefert die Rückfrage. Die Manager-Logik (`src/neo_hostkeys.py` aus `dev-neo-hostkeys`) liest sie, der Dialog ist auf Deutsch und Englisch geprüft. `accept` mit dem gezeigten Fingerabdruck schreibt den Schlüssel in `%USERPROFILE%\.ssh\known_hosts`, danach verbindet `net use` wieder.
+  - Danach `known_hosts` byte-genau zurückgesetzt und die Test-Datei aus der Ablage gelöscht. Als Benutzer klappt das mit normalem Löschen, `Remove-Item -Force` scheitert, weil es zuerst die Attribute ändern will.
+- **Manager** (NEO SSH-Win Manager, Branch `dev-neo-hostkeys` von `origin/main`, PR gregorkrebs/NeoSSHWinManager#70):
+  - Beim Start und bei jedem Abgleich der Laufwerke liest er nur die Änderungszeit des Ablageordners. Nur wenn sie sich ändert, ruft er `sshfs-win hostkey list --json` im Hintergrund auf.
+  - Er fragt mit „Später entscheiden“ (Standard), „Ablehnen“ und „Neuen Schlüssel annehmen“ (rot) und ruft dann `accept … --fingerprint` oder `reject` auf.
+  - Texte in allen 12 Sprachen. Die ganze Testsuite ist grün (1169 bestanden, 2 übersprungen).
+- **Bekannte Grenzen:**
+  - Wechselt der Schlüssel während einer bestehenden Verbindung, scheitert das Wiederverbinden, aber die Rückfrage entsteht erst beim nächsten Einbinden.
+  - Wie bei OpenSSH `accept-new` wird ein Schlüssel eines Typs, der für den Server noch nicht bekannt ist, ohne Rückfrage gemerkt.
+  - Legt ein Benutzer `C:\ProgramData\SSHFS-Win` vor der Installation an, bleibt er Besitzer. sshfs-win lehnt die Ablage dann mit 13 ab. Abhilfe: Ordner löschen, NEO reparieren.
+  - Nicht getestet: die Rückfrage in einem echten Windows-Konsolenfenster und die Ablage `default` (wenn sich der Benutzer nicht auflösen lässt).
+- **Nebenbefund upstream (sshfs 3.7.1):** In `ssh_opts[]` fehlt das Komma zwischen `"PubkeyAcceptedKeyTypes"` und `"PubkeyAuthentication"`, deshalb kann sshfs keine der beiden Optionen an ssh durchreichen.
+
 ### Build-Hinweise
 
 - **Branches:** `master` ist ein unveränderter Spiegel von `upstream/master`. `main` ist die Entwicklungslinie von NEO SSHFS-Win, Arbeitszweige gehen von `main` ab (Schritt 3: `fileid`, Schritte 4 und 5: `installer`; beide sind in `main` übernommen).
@@ -194,4 +233,5 @@ Pflegezustand:
 - **Wohin die sshfs-Änderungen kommen:** entschieden – als Patch-Dateien in `patches/`, wie upstream (siehe Schritt 3).
 - **Später:** Mit der WinFsp-Fähigkeit `FSP_FUSE_CAP_READDIR_PLUS` könnte WinFsp die Attribute direkt aus `readdir` übernehmen statt für jeden Eintrag `getattr` aufzurufen. Das wäre schneller beim Auflisten großer Ordner; die Datei-IDs aus `readdir` sind dafür schon vorbereitet.
 - **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte. Jetzt Issue #22.
-- **Offen:** Soll NEO wie PR #39 Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen? Das ist sicherer, weicht aber vom Verhalten von SSHFS-Win ab (geänderter Server-Schlüssel → Einbinden scheitert).
+- **Host-Schlüssel und fremde `LOCUSER`:** entschieden – NEO prüft und lehnt ab, mit Rückfrage bei geändertem Schlüssel (siehe Schritt 11).
+- **Entwurfs-PRs und Issues zu Schritt 11:** entschieden – #37–#39 sind als ersetzt durch #41 geschlossen. #1, #2, #7, #8 und #10 schließen sich beim Merge von #41 (Schlüsselwörter im PR-Text).

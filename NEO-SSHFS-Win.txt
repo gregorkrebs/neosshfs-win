@@ -28,6 +28,28 @@ Changes made in NEO SSHFS-Win (2026)
   denied" (SFTP version 3 has no error code for it). A real permission
   error still reports "access denied". Added as
   patches/41-exists-errno.patch (sshfs.c).
+- Drives on \\sshfs paths check the server's host key (SSHFS-Win
+  accepted any key). A key is remembered on the first connection; while
+  the server shows a different key, the drive is not connected (return
+  code 11, event 11 in the Application log). The user decides with
+  "sshfs-win hostkey list", "hostkey accept HOST[:PORT]" or "hostkey
+  reject HOST[:PORT]". Keys remembered on the first connection are kept
+  in C:\ProgramData\SSHFS-Win\hostkeys, which only SYSTEM and
+  administrators can change; accepted keys go to the user's
+  .ssh\known_hosts. -o StrictHostKeyChecking=no turns the check off.
+- A LOCUSER= in the path must be the user who connects; otherwise the
+  drive is not connected (return code 12). User, host and port from the
+  path are checked so that they cannot be read as options.
+- Keepalive every 15 seconds, automatic reconnect and a 10 second
+  connect timeout. After a reconnect with a password login, Explorer no
+  longer hangs (patches/00-passwd.patch).
+- "sshfs-win svc PREFIX X: -o ..." accepts options without a local
+  user.
+- The LOCUSER check, the keepalive and reconnect settings, the Explorer
+  fix, the option handling and the remembering of host keys on the
+  first connection come from pull requests to SSHFS-Win by phymach
+  (#482) and 1208nn (#487). NEO SSHFS-Win adds the protected key folder
+  and the decision on changed keys.
 - Logins with -o password_stdin no longer open a console window for
   every ssh connection and every reconnect: the package includes
   bin\cygwin-console-helper.exe, which current Cygwin needs to keep

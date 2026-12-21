@@ -41,7 +41,7 @@
 
         <Package
             Description="$(var.MyProductName) $(var.MyProductVersion) ($(var.MyArch)) - $(var.MyDescription)"
-            InstallerVersion="200"
+            InstallerVersion="500"
             Compressed="yes"
             InstallScope="perMachine" />
         <Media Id="1" Cabinet="sshfs_win.cab" EmbedCab="yes" />
@@ -155,7 +155,33 @@
             <Directory Id="$(var.ProgramFilesFolder)">
                 <Directory Id="INSTALLDIR" Name="$(var.MyInstallName)" />
             </Directory>
+            <!-- host keys of servers mounted through \\sshfs paths (see sshfs-win.c); same name as INSTALLDIR -->
+            <Directory Id="CommonAppDataFolder">
+                <Directory Id="DATADIR" Name="$(var.MyInstallName)">
+                    <Directory Id="HOSTKEYSDIR" Name="hostkeys" />
+                </Directory>
+            </Directory>
         </Directory>
+
+        <!--
+            LocalSystem and Administrators only; users may read but not create anything, so nobody
+            can plant a folder or link that LocalSystem would later write through. sshfs-win creates
+            one folder per user inside hostkeys and checks these folders before using them.
+        -->
+        <DirectoryRef Id="DATADIR">
+            <Component Id="C.DATADIR" Guid="{F100128C-C9E2-40FD-8458-CB3B77C6F47E}" KeyPath="yes">
+                <CreateFolder>
+                    <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)" />
+                </CreateFolder>
+            </Component>
+        </DirectoryRef>
+        <DirectoryRef Id="HOSTKEYSDIR">
+            <Component Id="C.HOSTKEYSDIR" Guid="{F89CE591-E18A-4AF4-B78D-E8F7A08F04EE}" KeyPath="yes">
+                <CreateFolder>
+                    <PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200a9;;;BU)" />
+                </CreateFolder>
+            </Component>
+        </DirectoryRef>
 
         <DirectoryRef Id="INSTALLDIR">
             <Component Id="C.INSTALLDIR" Guid="{34645C63-B237-4B2B-B702-8EBBA626D604}">
@@ -316,6 +342,8 @@
             <ComponentRef Id="C.INSTALLDIR" />
             <ComponentRef Id="C.License.txt" />
             <ComponentRef Id="C.NEO_SSHFS_Win.txt" />
+            <ComponentRef Id="C.DATADIR" />
+            <ComponentRef Id="C.HOSTKEYSDIR" />
             <ComponentRef Id="C.sshfs.reg" />
             <ComponentRef Id="C.sshfs.r.reg" />
             <ComponentRef Id="C.sshfs.k.reg" />
