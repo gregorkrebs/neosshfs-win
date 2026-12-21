@@ -11,6 +11,8 @@ NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp
 | Host keys (`\\sshfs…` paths) | not checked: any server is accepted | remembered on the first connection; a changed key stops the mount until you accept it |
 | Local user in the path (`LOCUSER=`) | may name any local user, whose SSH key is then used | must be the user who connects |
 | Connections that drop | the drive hangs | keepalive every 15 seconds, automatic reconnect |
+| Server that stops answering | the drive and every program using it hang until sshfs is killed | after 60 seconds the waiting operations fail and the drive reconnects |
+| Handles in `sshfs.exe` | about 15 more for every file written and read | constant |
 | sshfs | 3.5.2 (stable) / 3.7.1 (beta) | 3.7.1 with the changes below |
 | Cygwin, OpenSSH | 2020 | current |
 
@@ -28,6 +30,14 @@ NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp
 Both changes are patches to sshfs: [`patches/40-fileid.patch`](../patches/40-fileid.patch) and [`patches/41-exists-errno.patch`](../patches/41-exists-errno.patch).
 
 **No console windows.** When sshfs logs in with a password (`-o password_stdin`), it gives ssh a pseudo terminal, and Cygwin then needs a console for ssh that has no window. Current Cygwin creates it with `bin\cygwin-console-helper.exe`, which NEO SSHFS-Win ships. Without that program, every connection and every reconnect would open a console window (in Windows Terminal, if that is the default terminal), and closing the window would drop the connection.
+
+**No endless waiting.** Three changes keep a drive from hanging ([`patches/42`](../patches/42-conn-cleanup-deadlock.patch), [`43`](../patches/43-destroy-condvars.patch), [`44`](../patches/44-request-timeout.patch)):
+
+- When the connection breaks in the middle of a read or write, sshfs 3.7.1 blocked itself for good. This is fixed with the correction from sshfs 3.7.2.
+- The keepalive only notices when the SSH connection is dead. If the server still answers it but no longer handles file requests, sshfs waited forever. Now it ends the connection when requests are waiting and nothing has been received for 60 seconds; the waiting operations report an error and the next one reconnects. A slow connection is not affected. `-o request_timeout=N` sets another time in seconds, `0` turns this off. Without `-o reconnect`, the drive is disconnected instead.
+- While the server cannot be reached, waiting operations no longer try to connect one after the other. They fail for five seconds before the next attempt.
+
+An operation that was running when the connection broke can fail and has to be repeated, as with any network drive.
 
 ## Host keys
 

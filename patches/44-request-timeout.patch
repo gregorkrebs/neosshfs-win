@@ -1,0 +1,313 @@
+From c8624276ea97c103baa988c3b809510e8b7b4a44 Mon Sep 17 00:00:00 2001
+From: Gregor Krebs <github@gregorkrebs.de>
+Date: Mon, 21 Dec 2026 05:49:07 +0100
+Subject: [PATCH] Do not wait forever for a server that does not answer
+
+The keepalive of ssh only notices a dead SSH connection. If the SSH
+server lives but its SFTP subsystem no longer answers, every operation
+waited forever, and with it every program that touched the mount. The
+same happened when ssh got stuck while reconnecting.
+
+Add a watchdog: when requests are waiting and nothing at all has been
+received for request_timeout seconds (default 60, 0 turns it off), end
+the connection. The waiting requests fail with EIO and, with -o
+reconnect, the next one connects again. Slow connections are not
+affected, because any received data starts the count again.
+
+Also stop queued operations from trying to reconnect one after the
+other while the server cannot be reached. Each attempt blocked all
+operations for the full connect timeout. Now they fail for five seconds
+after a failed attempt before the next one starts.
+
+The idea of a request timeout is from TongLi-Galaxy, see
+https://redirect.github.com/winfsp/sshfs-win/pull/478
+---
+ sshfs.c | 147 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 145 insertions(+), 2 deletions(-)
+
+diff --git a/sshfs.c b/sshfs.c
+index 2269e65..47f039f 100644
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -34,6 +34,7 @@
+ #include <sys/uio.h>
+ #include <sys/types.h>
+ #include <sys/time.h>
++#include <time.h>
+ #include <sys/wait.h>
+ #include <sys/socket.h>
+ #include <sys/utsname.h>
+@@ -221,6 +222,11 @@ struct conn {
+ 	int req_count;
+ 	int dir_count;
+ 	int file_count;
++	/* for the watchdog, see there */
++	pthread_mutex_t lock_abort;
++	pid_t ssh_pid;
++	unsigned progress;
++	time_t failed_at;
+ };
+ 
+ struct buffer {
+@@ -332,6 +338,7 @@ struct sshfs {
+ 	GHashTable *r_gid_map;
+ 	unsigned max_read;
+ 	unsigned max_write;
++	unsigned request_timeout;
+ 	unsigned ssh_ver;
+ 	int sync_write;
+ 	int sync_read;
+@@ -477,6 +484,7 @@ static struct fuse_opt sshfs_opts[] = {
+ 	SSHFS_OPT("sftp_server=%s",    sftp_server, 0),
+ 	SSHFS_OPT("max_read=%u",       max_read, 0),
+ 	SSHFS_OPT("max_write=%u",      max_write, 0),
++	SSHFS_OPT("request_timeout=%u", request_timeout, 0),
+ 	SSHFS_OPT("ssh_protocol=%u",   ssh_ver, 0),
+ 	SSHFS_OPT("-1",                ssh_ver, 1),
+ 	SSHFS_OPT("workaround=%s",     workarounds, 0),
+@@ -1142,7 +1150,9 @@ static int start_ssh(struct conn *conn)
+ {
+ 	char *ptyname = NULL;
+ 	int sockpair[2];
++	int pidpipe[2];
+ 	int pid;
++	pid_t ssh_pid;
+ 
+ 	if (sshfs.password_stdin) {
+ 
+@@ -1162,10 +1172,18 @@ static int start_ssh(struct conn *conn)
+ 	conn->rfd = sockpair[0];
+ 	conn->wfd = sockpair[0];
+ 
++	if (pipe(pidpipe) == -1) {
++		perror("failed to create pipe");
++		close(sockpair[1]);
++		return -1;
++	}
++
+ 	pid = fork();
+ 	if (pid == -1) {
+ 		perror("failed to fork");
+ 		close(sockpair[1]);
++		close(pidpipe[0]);
++		close(pidpipe[1]);
+ 		return -1;
+ 	} else if (pid == 0) {
+ 		int devnull;
+@@ -1183,15 +1201,19 @@ static int start_ssh(struct conn *conn)
+ 		close(sockpair[0]);
+ 		close(sockpair[1]);
+ 
+-		switch (fork()) {
++		switch ((ssh_pid = fork())) {
+ 		case -1:
+ 			perror("failed to fork");
+ 			_exit(1);
+ 		case 0:
+ 			break;
+ 		default:
++			if (write(pidpipe[1], &ssh_pid, sizeof(ssh_pid)) == -1)
++				perror("failed to report the pid of ssh");
+ 			_exit(0);
+ 		}
++		close(pidpipe[0]);
++		close(pidpipe[1]);
+ 		chdir("/");
+ 		/*
+ 		 * Avoid processes hanging trying to stat() OLDPWD if it is in
+@@ -1238,6 +1260,13 @@ static int start_ssh(struct conn *conn)
+ 	}
+ 	waitpid(pid, NULL, 0);
+ 	close(sockpair[1]);
++	close(pidpipe[1]);
++	if (read(pidpipe[0], &ssh_pid, sizeof(ssh_pid)) == sizeof(ssh_pid)) {
++		pthread_mutex_lock(&conn->lock_abort);
++		conn->ssh_pid = ssh_pid;
++		pthread_mutex_unlock(&conn->lock_abort);
++	}
++	close(pidpipe[0]);
+ 	return 0;
+ }
+ 
+@@ -1379,6 +1408,7 @@ static int do_read(struct conn *conn, struct buffer *buf)
+ 			fprintf(stderr, "remote host has disconnected\n");
+ 			return -1;
+ 		}
++		conn->progress++;
+ 		size -= res;
+ 		p += res;
+ 	}
+@@ -1537,11 +1567,14 @@ static int process_one_request(struct conn *conn)
+ 
+ static void close_conn(struct conn *conn)
+ {
++	pthread_mutex_lock(&conn->lock_abort);
+ 	close(conn->rfd);
+ 	if (conn->rfd != conn->wfd)
+ 		close(conn->wfd);
+ 	conn->rfd = -1;
+ 	conn->wfd = -1;
++	conn->ssh_pid = 0;
++	pthread_mutex_unlock(&conn->lock_abort);
+ 	if (sshfs.ptyfd != -1) {
+ 		close(sshfs.ptyfd);
+ 		sshfs.ptyfd = -1;
+@@ -1883,6 +1916,18 @@ static int connect_remote(struct conn *conn)
+ 	return err;
+ }
+ 
++/* after a failed reconnect, report errors for this long before trying again */
++#define RECONNECT_PAUSE 5
++
++static time_t monotonic_seconds(void)
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	/* never 0, which means "no failed attempt" */
++	return ts.tv_sec + 1;
++}
++
+ static int start_processing_thread(struct conn *conn)
+ {
+ 	int err;
+@@ -1894,9 +1939,22 @@ static int start_processing_thread(struct conn *conn)
+ 		return 0;
+ 
+ 	if (conn->rfd == -1) {
++		/*
++		 * Connecting holds sshfs.lock, so while the server cannot be
++		 * reached, every waiting operation would try again and block
++		 * all others for the full connect timeout, one after the
++		 * other. Let them fail right after a failed attempt instead.
++		 */
++		if (conn->failed_at &&
++		    monotonic_seconds() - conn->failed_at < RECONNECT_PAUSE)
++			return -EIO;
++		conn->progress++;
+ 		err = connect_remote(conn);
+-		if (err)
++		if (err) {
++			conn->failed_at = monotonic_seconds();
+ 			return -EIO;
++		}
++		conn->failed_at = 0;
+ 	}
+ 
+ 	if (sshfs.detect_uid) {
+@@ -1921,9 +1979,90 @@ static int start_processing_thread(struct conn *conn)
+ 	return 0;
+ }
+ 
++static void abort_conn(struct conn *conn, int sig)
++{
++	pthread_mutex_lock(&conn->lock_abort);
++	if (conn->ssh_pid > 0)
++		kill(conn->ssh_pid, sig);
++	else if (conn->rfd != -1)
++		shutdown(conn->rfd, SHUT_RDWR);
++	pthread_mutex_unlock(&conn->lock_abort);
++}
++
++/*
++ * The keepalive of ssh only notices when the SSH server is gone. If the
++ * server still answers it but the SFTP subsystem does not (blocked by its
++ * disk, stopped, stuck), or if ssh gets stuck while connecting, sshfs would
++ * wait forever, and with it every program that touches the mount.
++ *
++ * End the connection when requests are waiting and nothing at all has been
++ * received for request_timeout seconds. The waiting requests then fail with
++ * EIO and the next one reconnects (without -o reconnect, the mount ends, as
++ * after any lost connection). A slow connection is not affected: each
++ * received piece of data starts the count again. The count is in steps of
++ * this thread rather than clock time, so standby does not add to it.
++ *
++ * This thread must not take sshfs.lock, which is held while reconnecting.
++ */
++static void *watchdog(void *data_)
++{
++	(void) data_;
++	unsigned *seen = g_new0(unsigned, sshfs.max_conns);
++	unsigned *stalled = g_new0(unsigned, sshfs.max_conns);
++
++	while (1) {
++		int i;
++
++		sleep(1);
++		for (i = 0; i < sshfs.max_conns; i++) {
++			struct conn *conn = &sshfs.conns[i];
++			unsigned progress = conn->progress;
++
++			if (conn->req_count <= 0 || progress != seen[i]) {
++				seen[i] = progress;
++				stalled[i] = 0;
++				continue;
++			}
++			stalled[i]++;
++			if (stalled[i] == sshfs.request_timeout) {
++				fprintf(stderr, "no reply from the server for "
++					"%u seconds, closing the connection\n",
++					sshfs.request_timeout);
++				abort_conn(conn, SIGTERM);
++			} else if (stalled[i] > sshfs.request_timeout + 2)
++				abort_conn(conn, SIGKILL);
++		}
++	}
++	return NULL;
++}
++
++static void start_watchdog(void)
++{
++	int err;
++	pthread_t thread_id;
++	sigset_t oldset;
++	sigset_t newset;
++
++	sigemptyset(&newset);
++	sigaddset(&newset, SIGTERM);
++	sigaddset(&newset, SIGINT);
++	sigaddset(&newset, SIGHUP);
++	sigaddset(&newset, SIGQUIT);
++	pthread_sigmask(SIG_BLOCK, &newset, &oldset);
++	err = pthread_create(&thread_id, NULL, watchdog, NULL);
++	if (err)
++		fprintf(stderr, "failed to create thread: %s\n", strerror(err));
++	else
++		pthread_detach(thread_id);
++	pthread_sigmask(SIG_SETMASK, &oldset, NULL);
++}
++
+ static void *sshfs_init(struct fuse_conn_info *conn,
+                         struct fuse_config *cfg)
+ {
++	if (sshfs.request_timeout)
++		start_watchdog();
++
+ 	/* Readahead should be done by kernel or sshfs but not both */
+ 	if (conn->capable & FUSE_CAP_ASYNC_READ)
+ 		sshfs.sync_read = 1;
+@@ -3654,6 +3793,8 @@ static void usage(const char *progname)
+ "    -1                     equivalent to '-o ssh_protocol=1'\n"
+ "    -o opt,[opt...]        mount options\n"
+ "    -o reconnect           reconnect to server\n"
++"    -o request_timeout=N   end the connection if the server does not answer for\n"
++"                           N seconds (default: 60, 0: wait forever)\n"
+ "    -o delay_connect       delay connection to server\n"
+ "    -o sshfs_sync          synchronous writes\n"
+ "    -o no_readahead        synchronous reads (no speculative readahead)\n"
+@@ -4241,6 +4382,7 @@ int main(int argc, char *argv[])
+ 	/* SFTP spec says all servers should allow at least 32k I/O */
+ 	sshfs.max_read = 32768;
+ 	sshfs.max_write = 32768;
++	sshfs.request_timeout = 60;
+ #ifdef __APPLE__
+ 	sshfs.rename_workaround = 1;
+ #else
+@@ -4375,6 +4517,7 @@ int main(int argc, char *argv[])
+ 
+ 	sshfs.conns = g_new0(struct conn, sshfs.max_conns);
+ 	for (i = 0; i < sshfs.max_conns; i++) {
++		pthread_mutex_init(&sshfs.conns[i].lock_abort, NULL);
+ 		sshfs.conns[i].rfd = -1;
+ 		sshfs.conns[i].wfd = -1;
+ 	}
