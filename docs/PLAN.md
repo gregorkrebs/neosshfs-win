@@ -81,6 +81,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 7. [x] Konsolenfenster bei Passwort-Anmeldung beheben (beim Arbeiten mit dem Manager aufgefallen). Ergebnisse unten (Schritt 5).
 8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Danach `installer` per Fast-Forward in `main` übernommen; `main` ist jetzt der Standard-Branch auf GitHub, und die Beschreibung des Repos nennt NEO SSHFS-Win statt SSHFS-Win.
 9. [x] Aufräumen: Dateien aus früheren Installationen, die nicht zum Paket gehören, aus dem Programmordner entfernt; Konsolenfenster-Fix an echten Laufwerken nachgeprüft. Ergebnisse unten (Schritt 5).
+10. [x] Upstream-Sichtung: alle 479 Issues und PRs von SSHFS-Win gesichtet, die wichtigsten nach gregorkrebs/neosshfs-win übernommen (2026-12-21, auf Wunsch). Ergebnisse unten.
 
 ## Ergebnisse
 
@@ -168,6 +169,14 @@ Pflegezustand:
 - **Patch 41 („existiert bereits“):** SFTP v3 kennt keinen Fehler „existiert bereits“; `mkdir` auf einen vorhandenen Ordner und exklusives Anlegen einer vorhandenen Datei enden mit `SSH_FX_FAILURE` → EPERM → Windows-Fehler 5. Unter Linux fällt das nicht auf, weil der Kernel vorher selbst nachsieht. Patch 41 meldet EEXIST, wenn der Pfad existiert (bei `open` aus dem ohnehin mitgeschickten `stat`). Test (`CreateDirectoryW`/`CreateFileW CREATE_NEW`): vorhandener Ordner → 183, vorhandene Datei → 80, Ordner in schreibgeschütztem Ordner → weiterhin 5. Upstream-sshfs hat seit 3.7.2 eine ähnliche Korrektur nur für `mkdir` (dfd4cba), die aber jeden EPERM in EEXIST verwandelt, auch echte Rechtefehler.
 - **Hinweis für eigene Tests:** Wer `sshfs.exe` direkt startet, muss dessen `bin`-Ordner vorne in den `PATH` setzen (wie der Manager); sonst nimmt sshfs das Windows-eigene OpenSSH.
 
+### Schritt 10: Upstream-Sichtung (2026-12-21)
+
+- **Umfang:** 479 Einträge in winfsp/sshfs-win (445 Issues, davon 301 offen; 34 PRs, davon 8 offen, 18 übernommen, 8 ohne Übernahme geschlossen). Übernommen als 36 Issues (#1–#36, je Thema eins, weitere upstream-Meldungen desselben Themas darin aufgelistet), 3 Entwurfs-PRs (#37–#39) und eine angeheftete Übersicht (#40) mit der Liste, was nicht übernommen wurde und warum. Upstream wurde nicht benachrichtigt: keine @-Erwähnungen, Links über `redirect.github.com`, nachgeprüft (keine Querverweise in den upstream-Issues).
+- **Sicherheit, von SSHFS-Win geerbt:** Die `\\sshfs*`-Pfade prüfen den Host-Schlüssel nie (`-oUserKnownHostsFile=/dev/null -oStrictHostKeyChecking=no`, #1). Der Launcher läuft als SYSTEM, und ein `LOCUSER=` im UNC-Pfad hat Vorrang vor dem anfragenden Benutzer `%U`; bei `\\sshfs.k\` wird dann dessen `id_rsa` gelesen (#2, aus dem Code abgeleitet). Beides behebt Entwurfs-PR #39 (aus upstream #482), der dafür das Verhalten gegenüber SSHFS-Win ändert.
+- **Nachgewiesen** gegen den Test-Server: Ohne Patch 41 scheitern `git init` und `git clone` mit `…/.git/: Permission denied` (upstream #53, #436), mit Patch 41 klappen sie. Python `os.stat` liefert verschiedene `st_ino` ungleich 0, `os.path.samefile` und `shutil.copy` stimmen (upstream #162, #349). Deshalb #4 und #5 als behoben geschlossen. Nicht nachvollziehbar in NEO: Löschen eines Symlinks löscht das Ziel (upstream #278, #6 geschlossen) und `echo > Datei` mit VolumePrefix (upstream #286).
+- **PRs:** #37 (upstream #486) und #39 beheben denselben Fehler mit fd 1 unterschiedlich, nur einer von beiden soll übernommen werden. #38 (upstream #487) lässt `sshfs-win svc` Optionen ohne LOCUSER annehmen. Alle drei sind sauber auf `main` übertragen, kompilieren, und alle Patches passen auf sshfs 3.7.1. Ins MSI gebaut und im Betrieb getestet sind sie noch nicht.
+- **Werkzeuge** (nicht im Repository): Daten und Skripte in `C:\tmp\neosshfs-upstream` (`all.jsonl`, `issue_spec.py`, `create_issues.py`, `create_prs.py`, `create_overview.py`, `created.json` mit der Zuordnung upstream → neu).
+
 ### Build-Hinweise
 
 - **Branches:** `master` ist ein unveränderter Spiegel von `upstream/master`. `main` ist die Entwicklungslinie von NEO SSHFS-Win, Arbeitszweige gehen von `main` ab (Schritt 3: `fileid`, Schritte 4 und 5: `installer`; beide sind in `main` übernommen).
@@ -184,4 +193,5 @@ Pflegezustand:
 - **Basis:** `master` von SSHFS-Win (2021.1 Beta2 plus 30 Commits, sshfs 3.7.1). Verglichen wird mit dem unverändert gebauten `master` und mit dem hier installierten SSHFS-Win 3.5.20357.
 - **Wohin die sshfs-Änderungen kommen:** entschieden – als Patch-Dateien in `patches/`, wie upstream (siehe Schritt 3).
 - **Später:** Mit der WinFsp-Fähigkeit `FSP_FUSE_CAP_READDIR_PLUS` könnte WinFsp die Attribute direkt aus `readdir` übernehmen statt für jeden Eintrag `getattr` aufzurufen. Das wäre schneller beim Auflisten großer Ordner; die Datei-IDs aus `readdir` sind dafür schon vorbereitet.
-- **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte.
+- **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte. Jetzt Issue #22.
+- **Offen:** Soll NEO wie PR #39 Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen? Das ist sicherer, weicht aber vom Verhalten von SSHFS-Win ab (geänderter Server-Schlüssel → Einbinden scheitert).
