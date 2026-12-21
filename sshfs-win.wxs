@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 
-<?define UpgradeCode64="3576E993-BFE0-4707-B6F6-7F26BF88300B"?>
-<?define UpgradeCode32="DC1B144B-4B64-4245-BC57-959267714315"?>
+<!--
+    NEO SSHFS-Win installer.
+
+    Based on the SSHFS-Win installer by Bill Zissimopoulos. NEO changes:
+    own product and upgrade codes, product name and texts; installs into
+    the same folder and registry key as SSHFS-Win and registers the same
+    WinFsp launcher classes; replaces an installed SSHFS-Win in the same
+    transaction (RemoveExistingProducts right after InstallInitialize, so
+    a failure restores it); a "Replace SSHFS-Win" page; KEEP_SSHFSWIN=1;
+    German and English texts.
+-->
+
+<!-- UpgradeCodes of NEO SSHFS-Win -->
+<?define UpgradeCode64="BA3F7449-9044-41FA-BA72-B6A38E815EA2"?>
+<?define UpgradeCode32="E9F8C19A-68F9-4A94-B2A5-0BFBDA8F870D"?>
+<!-- UpgradeCodes of SSHFS-Win (winfsp/sshfs-win), which NEO SSHFS-Win replaces -->
+<?define SshfsWinUpgradeCode64="3576E993-BFE0-4707-B6F6-7F26BF88300B"?>
+<?define SshfsWinUpgradeCode32="DC1B144B-4B64-4245-BC57-959267714315"?>
 <?if $(var.MyArch) = x64?>
     <?define UpgradeCode="$(var.UpgradeCode64)"?>
     <?define OtherUpgradeCode="$(var.UpgradeCode32)"?>
@@ -20,7 +36,7 @@
         Name="$(var.MyProductName) $(var.MyProductVersion) ($(var.MyArch))"
         Manufacturer="$(var.MyCompanyName)"
         Version="$(var.MyVersion)"
-        Language="1033"
+        Language="!(loc.Language)"
         UpgradeCode="$(var.UpgradeCode)">
 
         <Package
@@ -28,23 +44,59 @@
             InstallerVersion="200"
             Compressed="yes"
             InstallScope="perMachine" />
-        <MajorUpgrade
-            Disallow="yes"
-            AllowDowngrades="no"
-            AllowSameVersionUpgrades="no"
-            DisallowUpgradeErrorMessage="An older version of $(var.MyProductName) is already installed. You must uninstall it before you can install this version."
-            DowngradeErrorMessage="A newer version of $(var.MyProductName) is already installed." />
         <Media Id="1" Cabinet="sshfs_win.cab" EmbedCab="yes" />
+
+        <!-- NEO SSHFS-Win itself: a newer one blocks, an older or equal one is replaced -->
+        <Upgrade Id="$(var.UpgradeCode)">
+            <UpgradeVersion
+                OnlyDetect="yes"
+                Minimum="$(var.MyVersion)"
+                IncludeMinimum="no"
+                Property="NEO_NEWER_FOUND" />
+            <UpgradeVersion
+                Minimum="0.0.0"
+                IncludeMinimum="yes"
+                Maximum="$(var.MyVersion)"
+                IncludeMaximum="yes"
+                Property="NEO_OLDER_FOUND" />
+        </Upgrade>
+        <!-- SSHFS-Win, any version, either architecture: replaced -->
+        <Upgrade Id="$(var.SshfsWinUpgradeCode64)">
+            <UpgradeVersion
+                Minimum="0.0.0"
+                IncludeMinimum="yes"
+                Property="SSHFSWIN_FOUND" />
+        </Upgrade>
+        <Upgrade Id="$(var.SshfsWinUpgradeCode32)">
+            <UpgradeVersion
+                Minimum="0.0.0"
+                IncludeMinimum="yes"
+                Property="SSHFSWIN_X86_FOUND" />
+        </Upgrade>
+        <Condition Message="!(loc.NewerInstalled)">
+            NOT NEO_NEWER_FOUND
+        </Condition>
 
         <Property Id="OTHERINSTALLED">
             <ProductSearch UpgradeCode="$(var.OtherUpgradeCode)" Minimum="0.0.0.0" />
         </Property>
-        <Condition Message="A version of $(var.MyProductName) with a different computer architecture is already installed. You must uninstall it before you can install this version.">
+        <Condition Message="!(loc.OtherArchInstalled)">
             NOT OTHERINSTALLED
         </Condition>
 
+        <!-- KEEP_SSHFSWIN=1: do not replace an installed SSHFS-Win, end with 1602 instead -->
+        <Property Id="KEEP_SSHFSWIN" Secure="yes" />
+        <Property Id="NEO_SSHFSWIN_NAME" Value="SSHFS-Win" />
+        <Property Id="NEO_MOUNTS" Value="!(loc.NoMounts)" />
+        <!-- Install every file even where an older SSHFS-Win file looks newer:
+             the old product is removed after costing, see RemoveExistingProducts -->
+        <Property Id="REINSTALLMODE" Value="amus" />
+        <!-- SSHFS processes are stopped by NeoStopProcesses* instead -->
+        <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+        <Property Id="ARPCOMMENTS" Value="!(loc.ArpComments)" />
+
         <Property Id="P.LauncherRegistryKey">$(var.LauncherRegistryKey)</Property>
-        <Property Id="P.RegistryKey">Software\$(var.MyProductName)</Property>
+        <Property Id="P.RegistryKey">Software\$(var.MyInstallName)</Property>
         <Property Id="INSTALLDIR">
             <RegistrySearch
                 Id="R.INSTALLDIR"
@@ -54,9 +106,54 @@
                 Type="raw" />
         </Property>
 
+        <Binary Id="NeoCA" SourceFile="$(var.NeoCaDll)" />
+        <CustomAction
+            Id="NeoCheckKeep"
+            BinaryKey="NeoCA"
+            DllEntry="CheckKeep"
+            Execute="immediate"
+            Return="check" />
+        <CustomAction
+            Id="NeoDetectMounts"
+            BinaryKey="NeoCA"
+            DllEntry="DetectMounts"
+            Execute="immediate"
+            Return="ignore" />
+        <CustomAction
+            Id="NeoStopProcesses"
+            BinaryKey="NeoCA"
+            DllEntry="StopProcesses"
+            Execute="immediate"
+            Return="ignore" />
+<?ifdef NeoRollbackTest?>
+        <CustomAction
+            Id="NeoFailForTest"
+            BinaryKey="NeoCA"
+            DllEntry="FailForTest"
+            Execute="deferred"
+            Impersonate="no"
+            Return="check" />
+<?endif?>
+
+        <InstallUISequence>
+            <Custom Action="NeoCheckKeep" After="FindRelatedProducts">(SSHFSWIN_FOUND OR SSHFSWIN_X86_FOUND) AND KEEP_SSHFSWIN="1" AND NOT Installed</Custom>
+            <Custom Action="NeoDetectMounts" After="CostFinalize">(SSHFSWIN_FOUND OR SSHFSWIN_X86_FOUND) AND NOT Installed</Custom>
+        </InstallUISequence>
+        <InstallExecuteSequence>
+            <Custom Action="NeoCheckKeep" After="FindRelatedProducts">(SSHFSWIN_FOUND OR SSHFSWIN_X86_FOUND) AND KEEP_SSHFSWIN="1" AND NOT Installed</Custom>
+            <!-- the last point to stop processes: no deferred action may come before
+                 RemoveExistingProducts (error 2613) -->
+            <Custom Action="NeoStopProcesses" Before="InstallValidate" />
+            <!-- In the same transaction as the installation: a failure restores the old product -->
+            <RemoveExistingProducts After="InstallInitialize" />
+<?ifdef NeoRollbackTest?>
+            <Custom Action="NeoFailForTest" After="InstallFiles">NOT Installed</Custom>
+<?endif?>
+        </InstallExecuteSequence>
+
         <Directory Id="TARGETDIR" Name="SourceDir">
             <Directory Id="$(var.ProgramFilesFolder)">
-                <Directory Id="INSTALLDIR" Name="$(var.MyProductName)" />
+                <Directory Id="INSTALLDIR" Name="$(var.MyInstallName)" />
             </Directory>
         </Directory>
 
@@ -72,6 +169,9 @@
             </Component>
             <Component Id="C.License.txt">
                 <File Name="License.txt" Source="License.txt" KeyPath="yes" />
+            </Component>
+            <Component Id="C.NEO_SSHFS_Win.txt">
+                <File Name="NEO-SSHFS-Win.txt" Source="NEO-SSHFS-Win.txt" KeyPath="yes" />
             </Component>
             <Component Id="C.sshfs.reg" Guid="{3EF97966-E49E-4A0B-B68D-5EB2BDA61C21}">
                 <RegistryKey
@@ -215,6 +315,7 @@
             Absent="disallow">
             <ComponentRef Id="C.INSTALLDIR" />
             <ComponentRef Id="C.License.txt" />
+            <ComponentRef Id="C.NEO_SSHFS_Win.txt" />
             <ComponentRef Id="C.sshfs.reg" />
             <ComponentRef Id="C.sshfs.r.reg" />
             <ComponentRef Id="C.sshfs.k.reg" />
@@ -226,6 +327,31 @@
         <WixVariable Id="WixUIDialogBmp" Value="art/wixdialog-$(var.MyProductStage).bmp" />
         <UI Id="FeatureTree">
             <UIRef Id="WixUI_FeatureTree" />
+            <TextStyle Id="NeoFont_Bold" FaceName="!(loc.Advanced_Font_FaceName)" Size="8" Bold="yes" />
+
+            <!-- "Replace SSHFS-Win": shown when SSHFS-Win is installed -->
+            <Dialog Id="NeoReplaceDlg" Width="370" Height="270" Title="!(loc.ReplaceDlg_Title)">
+                <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+                <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+                <Control Id="Title" Type="Text" X="15" Y="6" Width="290" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.ReplaceDlgTitle)" />
+                <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.ReplaceDlgDescription)" />
+                <Control Id="Intro" Type="Text" X="25" Y="52" Width="330" Height="36" NoPrefix="yes" Text="!(loc.ReplaceDlgIntro)" />
+                <Control Id="KeepLabel" Type="Text" X="25" Y="92" Width="330" Height="12" NoPrefix="yes" Text="!(loc.ReplaceDlgKeepLabel)" />
+                <Control Id="Keep" Type="Text" X="25" Y="105" Width="330" Height="36" NoPrefix="yes" Text="!(loc.ReplaceDlgKeep)" />
+                <Control Id="DisconnectLabel" Type="Text" X="25" Y="145" Width="330" Height="22" NoPrefix="yes" Text="!(loc.ReplaceDlgDisconnectLabel)" />
+                <Control Id="Mounts" Type="Text" X="35" Y="168" Width="320" Height="62" NoPrefix="yes" Text="[NEO_MOUNTS]" />
+                <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+                <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+                    <Publish Event="NewDialog" Value="WelcomeDlg">1</Publish>
+                </Control>
+                <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.ReplaceDlgReplace)">
+                    <Publish Event="NewDialog" Value="CustomizeDlg">1</Publish>
+                </Control>
+                <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+                    <Publish Event="SpawnDialog" Value="CancelDlg">1</Publish>
+                </Control>
+            </Dialog>
+
             <!-- skip the license agreement dialog; higher Order takes priority (weird) -->
             <Publish
                 Dialog="WelcomeDlg"
@@ -234,11 +360,23 @@
                 Value="CustomizeDlg"
                 Order="10">NOT Installed</Publish>
             <Publish
+                Dialog="WelcomeDlg"
+                Control="Next"
+                Event="NewDialog"
+                Value="NeoReplaceDlg"
+                Order="20">NOT Installed AND (SSHFSWIN_FOUND OR SSHFSWIN_X86_FOUND)</Publish>
+            <Publish
                 Dialog="CustomizeDlg"
                 Control="Back"
                 Event="NewDialog"
                 Value="WelcomeDlg"
                 Order="10">NOT Installed</Publish>
+            <Publish
+                Dialog="CustomizeDlg"
+                Control="Back"
+                Event="NewDialog"
+                Value="NeoReplaceDlg"
+                Order="20">NOT Installed AND (SSHFSWIN_FOUND OR SSHFSWIN_X86_FOUND)</Publish>
         </UI>
 
     </Product>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" Codepage="1252" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+    <String Id="Language">1033</String>
+    <String Id="NewerInstalled">A newer version of NEO SSHFS-Win is already installed.</String>
+    <String Id="OtherArchInstalled">A version of NEO SSHFS-Win for a different computer architecture is already installed. Uninstall it first.</String>
+    <String Id="ArpComments">SSHFS for Windows with stable file IDs. Replaces SSHFS-Win; based on SSHFS-Win and SSHFS.</String>
+    <String Id="NoMounts">No connected SSHFS drives were found.</String>
+    <String Id="ReplaceDlg_Title">[ProductName] Setup</String>
+    <String Id="ReplaceDlgTitle">{\WixUI_Font_Title}Replace SSHFS-Win</String>
+    <String Id="ReplaceDlgDescription">NEO SSHFS-Win replaces the installed SSHFS-Win.</String>
+    <String Id="ReplaceDlgIntro">[NEO_SSHFSWIN_NAME] is installed on this computer. It is removed in the same step in which NEO SSHFS-Win is installed. If the installation fails, everything is restored.</String>
+    <String Id="ReplaceDlgKeepLabel">{\NeoFont_Bold}Kept:</String>
+    <String Id="ReplaceDlgKeep">Drive mappings (\\sshfs\…, \\sshfs.r\…, \\sshfs.k\…, \\sshfs.kr\…), SSH keys and known hosts in your user folder, and WinFsp. Programs keep finding sshfs.exe in the same folder.</String>
+    <String Id="ReplaceDlgDisconnectLabel">{\NeoFont_Bold}These connected drives are disconnected and must be connected again afterwards:</String>
+    <String Id="ReplaceDlgReplace">&amp;Replace</String>
+</WixLocalization>

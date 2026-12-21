@@ -1,0 +1,36 @@
+NEO SSHFS-Win - SSHFS for Windows with stable file IDs
+
+NEO SSHFS-Win is a modified version of SSHFS-Win. It is a drop-in
+replacement: it installs into the same folder (SSHFS-Win), provides the
+same programs (bin\sshfs.exe, bin\sshfs-win.exe) with the same options
+and serves the same network paths (\\sshfs\, \\sshfs.r\, \\sshfs.k\,
+\\sshfs.kr\). It still needs WinFsp.
+
+Based on
+
+- SSHFS-Win, Copyright 2015-2021 Bill Zissimopoulos
+  https://github.com/winfsp/sshfs-win
+- SSHFS, Copyright Miklos Szeredi, Nikolaus Rath and others
+  https://github.com/libfuse/sshfs
+- WinFsp and its FUSE for Cygwin layer, Copyright Bill Zissimopoulos
+  https://github.com/winfsp/winfsp
+
+Changes made in NEO SSHFS-Win (2026)
+
+- Every file and folder reports a file ID that is unique and not zero
+  for as long as the drive is connected (SSHFS-Win reports 0 for all of
+  them). A renamed file keeps its ID; a deleted and re-created file gets
+  a new one. Directory listings and file queries report the same ID.
+  Added as patches/40-fileid.patch (new files fileid.c and fileid.h in
+  SSHFS; sshfs.c and meson.build changed to use them).
+- Installer: own product name and product codes; replaces an installed
+  SSHFS-Win in one step that is undone if it fails; a page that shows
+  which connected drives are disconnected; KEEP_SSHFSWIN=1 leaves
+  SSHFS-Win alone; German and English texts.
+- Built with current Cygwin, GLib and OpenSSH.
+
+License
+
+NEO SSHFS-Win uses the same license as SSHFS-Win and SSHFS, the GNU
+General Public License version 2 or later. See License.txt for the full
+text and for the licenses of the packaged components.

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="de-de" Codepage="1252" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+    <String Id="Language">1031</String>
+    <String Id="NewerInstalled">Eine neuere Version von NEO SSHFS-Win ist bereits installiert.</String>
+    <String Id="OtherArchInstalled">Eine Version von NEO SSHFS-Win für eine andere Prozessorarchitektur ist bereits installiert. Bitte zuerst deinstallieren.</String>
+    <String Id="ArpComments">SSHFS für Windows mit stabilen Datei-IDs. Ersetzt SSHFS-Win; basiert auf SSHFS-Win und SSHFS.</String>
+    <String Id="NoMounts">Es sind keine SSHFS-Laufwerke verbunden.</String>
+    <String Id="ReplaceDlg_Title">[ProductName]-Setup</String>
+    <String Id="ReplaceDlgTitle">{\WixUI_Font_Title}SSHFS-Win ersetzen</String>
+    <String Id="ReplaceDlgDescription">NEO SSHFS-Win ersetzt das installierte SSHFS-Win.</String>
+    <String Id="ReplaceDlgIntro">Auf diesem Computer ist [NEO_SSHFSWIN_NAME] installiert. Es wird im selben Vorgang entfernt, in dem NEO SSHFS-Win installiert wird. Schlägt die Installation fehl, wird alles wiederhergestellt.</String>
+    <String Id="ReplaceDlgKeepLabel">{\NeoFont_Bold}Bleibt erhalten:</String>
+    <String Id="ReplaceDlgKeep">Laufwerkszuordnungen (\\sshfs\…, \\sshfs.r\…, \\sshfs.k\…, \\sshfs.kr\…), SSH-Schlüssel und bekannte Hosts im Benutzerordner sowie WinFsp. Programme finden sshfs.exe weiterhin im selben Ordner.</String>
+    <String Id="ReplaceDlgDisconnectLabel">{\NeoFont_Bold}Diese verbundenen Laufwerke werden getrennt und müssen danach neu verbunden werden:</String>
+    <String Id="ReplaceDlgReplace">&amp;Ersetzen</String>
+</WixLocalization>
