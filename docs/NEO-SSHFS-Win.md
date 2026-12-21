@@ -24,6 +24,8 @@ NEO SSHFS-Win is a drop-in replacement for [SSHFS-Win](https://github.com/winfsp
 
 Both changes are patches to sshfs: [`patches/40-fileid.patch`](../patches/40-fileid.patch) and [`patches/41-exists-errno.patch`](../patches/41-exists-errno.patch).
 
+**No console windows.** When sshfs logs in with a password (`-o password_stdin`), it gives ssh a pseudo terminal, and Cygwin then needs a console for ssh that has no window. Current Cygwin creates it with `bin\cygwin-console-helper.exe`, which NEO SSHFS-Win ships. Without that program, every connection and every reconnect would open a console window (in Windows Terminal, if that is the default terminal), and closing the window would drop the connection.
+
 ## Installing
 
 There are two packages with the same content: `neosshfs-win-<version>-x64-en.msi` (English) and `neosshfs-win-<version>-x64-de.msi` (German).

@@ -23,6 +23,15 @@ Changes made in NEO SSHFS-Win (2026)
   a new one. Directory listings and file queries report the same ID.
   Added as patches/40-fileid.patch (new files fileid.c and fileid.h in
   SSHFS; sshfs.c and meson.build changed to use them).
+- Creating a folder that already exists, or creating a file exclusively
+  that already exists, reports "already exists" instead of "access
+  denied" (SFTP version 3 has no error code for it). A real permission
+  error still reports "access denied". Added as
+  patches/41-exists-errno.patch (sshfs.c).
+- Logins with -o password_stdin no longer open a console window for
+  every ssh connection and every reconnect: the package includes
+  bin\cygwin-console-helper.exe, which current Cygwin needs to keep
+  that console hidden.
 - Installer: own product name and product codes; replaces an installed
   SSHFS-Win in one step that is undone if it fails; a page that shows
   which connected drives are disconnected; KEEP_SSHFSWIN=1 leaves

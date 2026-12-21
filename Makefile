@@ -22,7 +22,11 @@ SrcDir	= $(BldDir)/src
 RootDir	= $(BldDir)/root
 WixDir	= $(BldDir)/wix
 Status	= $(BldDir)/status
-BinExtra= ssh #bash ls mount
+# cygwin-console-helper: when sshfs gives ssh a pty (-o password_stdin), Cygwin 3.6
+# runs it hidden to own a console without a window; without it Cygwin falls back to
+# AllocConsole(), which opens a visible window (in Windows Terminal, if that is the
+# default terminal) for every ssh connection and every reconnect.
+BinExtra= ssh cygwin-console-helper #bash ls mount
 MsiName = neosshfs-win-$(MyVersion)-$(MyArch)
 # one MSI per language: <culture>:<file name suffix>
 Cultures= de-de:de en-us:en
