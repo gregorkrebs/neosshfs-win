@@ -82,7 +82,8 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Danach `installer` per Fast-Forward in `main` übernommen; `main` ist jetzt der Standard-Branch auf GitHub, und die Beschreibung des Repos nennt NEO SSHFS-Win statt SSHFS-Win.
 9. [x] Aufräumen: Dateien aus früheren Installationen, die nicht zum Paket gehören, aus dem Programmordner entfernt; Konsolenfenster-Fix an echten Laufwerken nachgeprüft. Ergebnisse unten (Schritt 5).
 10. [x] Upstream-Sichtung: alle 479 Issues und PRs von SSHFS-Win gesichtet, die wichtigsten nach gregorkrebs/neosshfs-win übernommen (2026-12-21, auf Wunsch). Ergebnisse unten.
-11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft. Gepusht mit Zustimmung (2026-12-21): PR #41, im Manager gregorkrebs/NeoSSHWinManager#70; beide noch nicht gemergt. Ergebnisse unten.
+11. [x] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft. Gepusht mit Zustimmung (2026-12-21): PR #41, im Manager gregorkrebs/NeoSSHWinManager#70; beide am 2026-12-21 gemergt. Ergebnisse unten.
+13. [ ] Hänger beheben (#9, #26), Branch `haenger`: Selbstblockierer nach einem Abriss, Handle-Leck, Server ohne Antwort. Gebaut und getestet, noch nicht installiert und nicht gepusht. Ergebnisse unten.
 
 ## Ergebnisse
 
@@ -215,6 +216,30 @@ Pflegezustand:
   - Legt ein Benutzer `C:\ProgramData\SSHFS-Win` vor der Installation an, bleibt er Besitzer. sshfs-win lehnt die Ablage dann mit 13 ab. Abhilfe: Ordner löschen, NEO reparieren.
   - Nicht getestet: die Rückfrage in einem echten Windows-Konsolenfenster und die Ablage `default` (wenn sich der Benutzer nicht auflösen lässt).
 - **Nebenbefund upstream (sshfs 3.7.1):** In `ssh_opts[]` fehlt das Komma zwischen `"PubkeyAcceptedKeyTypes"` und `"PubkeyAuthentication"`, deshalb kann sshfs keine der beiden Optionen an ssh durchreichen.
+
+### Schritt 13: Hänger (2026-12-21)
+
+- **Nachgestellt** mit `tests/hang-test.py` (eigener SFTP-Server auf 127.0.0.1, davor ein Vermittler, der die Leitung kappt, stumm schaltet oder drosselt; eingebunden in einen Ordner, damit ein Hänger weder Explorer noch PowerShell blockiert):
+
+  | Fall | SSHFS-Win 3.5.20357 | NEO bis Schritt 11 | mit 42–44 |
+  |---|---|---|---|
+  | Abriss beim Schreiben oder Lesen | erholt sich | hängt für immer, gleich beim ersten Abriss | nach 0,4 s wieder nutzbar |
+  | SFTP-Server antwortet nicht, sshd lebt | hängt für immer | hängt für immer | Fehler nach 60 s, danach wieder nutzbar |
+  | Server nicht erreichbar, 12 Zugriffe zugleich | 68 s | 68 s | 5 s |
+  | 1000 kleine Dateien | +15.000 Handles | +15.000 Handles | +6 Handles |
+
+- **Patch 42** (sshfs 3.7.2, 6c1b92d): `clean_req` rief `request_free` auf, das dieselbe Sperre noch einmal anfordert. Der Fehler kam mit sshfs 3.7.0. Entfällt mit sshfs 3.7.7.
+- **Patch 43:** `pthread_cond_destroy` für offene Dateien, Lese-Blöcke und synchrones Schreiben. Unter Linux ohne Wirkung, unter Cygwin hängen daran Windows-Handles.
+- **Patch 44:** Wächter `request_timeout` (Standard 60 s, 0 = aus) und 5 s Pause nach einem gescheiterten Verbindungsversuch. Gezählt wird nur, wenn Anfragen offen sind und gar nichts empfangen wird. Beendet wird die ssh-Verbindung, nicht das Laufwerk. Der Wächter braucht `sshfs.lock` nicht, weil es beim Verbinden gehalten wird.
+- **Aus upstream 478 (#26) nicht übernommen:**
+  - Wächter in der dortigen Form: misst ab dem Absenden, trifft also auch langsame Leitungen, und beendet das ganze Laufwerk.
+  - Windows-Events statt Semaphore: nach Patch 43 bleibt kein Leck, das sie beheben würden.
+  - Notbremse nach 32 Fehlern in 10 s: `SSH_FX_FAILURE` kommt auch bei harmlosen Fehlern, das Laufwerk würde grundlos verschwinden.
+  - Lese-Handles nur je Lesevorgang: zwei Anfragen mehr je Lesen; auf dem Server bleiben auch ohne das keine Handles offen (12.000 Dateien, 3 offene).
+  - Entfernen von `30-stdiomode.patch`: wird für das OpenSSH von Windows gebraucht.
+- **Tests:** `hang-test.py` 12 von 12, `fileid-test.ps1` 17 von 17, beide mit dem fertig gebauten Paket. Die Gegenprobe mit 100 kB/s läuft auch mit `request_timeout=10` durch.
+- **sshfs 3.7.7** (Branch `sshfs-3.7.7`): 43 und 44 passen dort unverändert, 42 muss entfallen.
+- **Grenzen:** Welcher Fall den Robocopy-Hänger vom 2026-12-18 ausgelöst hat, ist nicht belegt; mit SSHFS-Win 3.5.20357 blieb im Test nur der nicht antwortende Server für immer hängen. Nicht getestet: Anmeldung mit Passwort beim Wiederverbinden, echter Standby, Einbinden über den Launcher mit den neuen Patches.
 
 ### Build-Hinweise
 

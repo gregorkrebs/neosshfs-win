@@ -43,6 +43,14 @@ Changes made in NEO SSHFS-Win (2026)
 - Keepalive every 15 seconds, automatic reconnect and a 10 second
   connect timeout. After a reconnect with a password login, Explorer no
   longer hangs (patches/00-passwd.patch).
+- sshfs no longer hangs when the connection breaks during a read or
+  write (patches/42-conn-cleanup-deadlock.patch, from SSHFS 3.7.2 by
+  Andrew Stone) or when the server stops answering: after 60 seconds
+  without any data the connection is ended and set up again, see
+  -o request_timeout=N (patches/44-request-timeout.patch).
+- sshfs.exe no longer leaves handles open for every file
+  (patches/43-destroy-condvars.patch). This and the idea of a request
+  timeout come from a pull request to SSHFS-Win by TongLi-Galaxy (478).
 - "sshfs-win svc PREFIX X: -o ..." accepts options without a local
   user.
 - The LOCUSER check, the keepalive and reconnect settings, the Explorer
