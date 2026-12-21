@@ -77,6 +77,8 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
    - Einbinden über den Explorer bzw. den WinFsp-Launcher (`net use \\sshfs.kr\…`),
    - Einbinden über den NEO SSH-Win Manager,
    - eine Claude-Code-Sitzung direkt auf dem Laufwerk. Dabei fiel ein zweiter Fehler auf („existiert bereits“ kam als „Zugriff verweigert“ an), behoben mit `patches/41-exists-errno.patch`.
+6. [x] Den Build mit Patch 41 auf diesem Rechner installieren und dort erneut prüfen. Ergebnisse unten (Schritt 5).
+7. [ ] Fork auf GitHub umbenennen (gregorkrebs/sshfs-win → gregorkrebs/neosshfs-win) und pushen – erst nach ausdrücklicher Zustimmung.
 
 ## Ergebnisse
 
@@ -150,8 +152,10 @@ Pflegezustand:
 - **NEO SSH-Win Manager:** `SSHFSController().mount()` aus `C:\repos\neosshwinmanager_full` (Schlüssel-Anmeldung, Test-Benutzerprofil) bindet über die installierte `sshfs.exe` ein; Datei-IDs eindeutig und ungleich 0; das echte `~/.ssh/known_hosts` blieb unverändert.
 - **Claude-Code-Sitzung** (Claude Code 2.1.353, `claude -p` mit Read/Write/Edit):
   - Im Wurzelordner eines Laufwerks arbeitet Claude Code grundsätzlich nicht („root of a drive or network share“), unabhängig von sshfs. Tests deshalb in einem Unterordner.
-  - Mit der installierten Version (nur Patch 40) scheiterte das Write-Werkzeug mit `EPERM: operation not permitted, mkdir 'X:\claude-ordner'`, weil der Ordner schon existierte (siehe Patch 41).
+  - Mit der zuerst installierten Version (nur Patch 40) scheiterte das Write-Werkzeug mit `EPERM: operation not permitted, mkdir 'X:\claude-ordner'`, weil der Ordner schon existierte (siehe Patch 41).
   - Mit Patch 41: Datei in neuem Unterordner anlegen, lesen, zweimal bearbeiten, lesen – „OK eins/ZWEI/DREI“; danach neue Datei in vorhandenem Ordner anlegen und vorhandene Datei überschreiben – ebenfalls OK.
+- **Update auf den Build mit Patch 41** (NEO über NEO, still, mit Adminrechten, während ein Manager-Laufwerk und ein Launcher-Laufwerk verbunden waren): Exit 0, neuer ProductCode `{D69993E0-0CB1-4A9D-A3E5-D205281CE387}`. Das Log zeigt `NEO: launchctl stop sshfs.kr …: OK` und `NEO: stopped sshfs.exe` für das Manager-Laufwerk; danach läuft kein sshfs mehr, beide Laufwerke sind getrennt. Alle 17 Dateien in `bin` sind byte-gleich mit dem Build. Die Zeile `could not stop ssh.exe … Zugriff verweigert` ist harmlos: Der ssh.exe gehörte zur gerade gestoppten Launcher-Instanz (läuft als SYSTEM) und beendete sich selbst; die Datei wurde ohne Neustart ersetzt.
+- **Nach dem Update** mit der installierten `sshfs.exe`: Test „existiert bereits“ 6 von 6 (183, 183, 80, echter Rechtefehler weiterhin 5, neuer Ordner, `mkdir -p` über vorhandenen Ordner). Claude-Code-Sitzung auf einem über den Manager eingebundenen Laufwerk: Datei in neuem Unterordner anlegen, lesen, bearbeiten, zweite Datei im vorhandenen Ordner anlegen, erste Datei überschreiben – „OK“; Datei-IDs ungleich 0 und verschieden.
 - **Patch 41 („existiert bereits“):** SFTP v3 kennt keinen Fehler „existiert bereits“; `mkdir` auf einen vorhandenen Ordner und exklusives Anlegen einer vorhandenen Datei enden mit `SSH_FX_FAILURE` → EPERM → Windows-Fehler 5. Unter Linux fällt das nicht auf, weil der Kernel vorher selbst nachsieht. Patch 41 meldet EEXIST, wenn der Pfad existiert (bei `open` aus dem ohnehin mitgeschickten `stat`). Test (`CreateDirectoryW`/`CreateFileW CREATE_NEW`): vorhandener Ordner → 183, vorhandene Datei → 80, Ordner in schreibgeschütztem Ordner → weiterhin 5. Upstream-sshfs hat seit 3.7.2 eine ähnliche Korrektur nur für `mkdir` (dfd4cba), die aber jeden EPERM in EEXIST verwandelt, auch echte Rechtefehler.
 - **Hinweis für eigene Tests:** Wer `sshfs.exe` direkt startet, muss dessen `bin`-Ordner vorne in den `PATH` setzen (wie der Manager); sonst nimmt sshfs das Windows-eigene OpenSSH.
 
