@@ -79,7 +79,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
    - eine Claude-Code-Sitzung direkt auf dem Laufwerk. Dabei fiel ein zweiter Fehler auf („existiert bereits“ kam als „Zugriff verweigert“ an), behoben mit `patches/41-exists-errno.patch`.
 6. [x] Den Build mit Patch 41 auf diesem Rechner installieren und dort erneut prüfen. Ergebnisse unten (Schritt 5).
 7. [x] Konsolenfenster bei Passwort-Anmeldung beheben (beim Arbeiten mit dem Manager aufgefallen). Ergebnisse unten (Schritt 5).
-8. [ ] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win und `main` gepusht (2026-12-21, mit Zustimmung). Offen: `installer` pushen.
+8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Standard-Branch auf GitHub ist noch `master` (Upstream-Stand).
 
 ## Ergebnisse
 
