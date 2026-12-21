@@ -1,0 +1,129 @@
+# NEO SSHFS-Win – Projektplan
+
+Technischer Name: `neosshfs-win` · Stand: 2026-12-21
+
+## Ziel
+
+NEO SSHFS-Win ist ein Fork von [SSHFS-Win](https://github.com/winfsp/sshfs-win) einschließlich des enthaltenen sshfs-Teils ([libfuse/sshfs](https://github.com/libfuse/sshfs)). Ziel ist ein direkter Ersatz für SSHFS-Win, so wie MariaDB für MySQL: Wer NEO SSHFS-Win installiert, behält alles, was bisher mit SSHFS-Win funktioniert hat.
+
+## Erstes Problem: Datei-ID 0
+
+SSHFS-Win meldet für jede Datei die Datei-ID 0 (`fsutil file queryfileid` → `0x0000000000000000`). Claude Code verweigert deshalb jeden Zugriff auf solche Laufwerke.
+
+Ursache: SFTP überträgt keine Inode-Nummern. sshfs lässt `st_ino` deshalb auf 0, und WinFsp gibt diesen Wert als `IndexNumber` an Windows weiter. Unter Linux vergibt libfuse in diesem Fall eigene Nummern.
+
+## Festlegungen
+
+### Kompatibilität
+
+- Gleiche Adressen: `\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\`, `\\sshfs.kr\`.
+- Gleiche Programme `sshfs.exe` und `sshfs-win.exe` mit denselben Optionen.
+- WinFsp bleibt Voraussetzung und wird nicht geforkt.
+- Programme, die `C:\Program Files\SSHFS-Win\bin\sshfs.exe` fest eingetragen haben, müssen weiter funktionieren. Installationsordner, Programmnamen und die Registry-Einträge für den WinFsp-Launcher bleiben deshalb gleich.
+- Der neue Name „NEO SSHFS-Win“ erscheint nur im Installer, in der Programmliste und in der Doku.
+
+#### So ruft der NEO SSH-Win Manager SSHFS-Win auf
+
+Quelle: `C:\repos\neosshwinmanager\src\sshfs_controller.py` (Stand 2026-12-21). Diese Punkte müssen gleich bleiben:
+
+- Er sucht `sshfs.exe` fest unter `C:\Program Files\SSHFS-Win\bin\` und `C:\Program Files (x86)\SSHFS-Win\bin\`, sonst im `PATH`.
+- Er startet `sshfs.exe` direkt mit
+  `user@host:pfad X: -pPORT -ovolname=… -odebug -ologlevel=debug1 -oStrictHostKeyChecking=yes -oUserKnownHostsFile=… -oreconnect -oServerAliveInterval=15 -oServerAliveCountMax=3 -oidmap=user -ouid=-1 -ogid=-1 -oumask=000 -ocreate_umask=000 -odefault_permissions`,
+  dazu entweder `-oIdentityFile=… -oBatchMode=yes -oPreferredAuthentications=publickey` oder `-oPreferredAuthentications=password,keyboard-interactive -opassword_stdin` (Passwort über stdin).
+- Er liest stderr mit und erkennt daran Erfolg („service sshfs has been started“) und Fehler (Anmeldung, Verbindung abgelehnt oder zurückgesetzt). Diese Meldungen dürfen sich nicht ändern.
+- Er findet und beendet Prozesse über ihre Namen `sshfs.exe`, `sshfs-win.exe` und `sshfs-win-broker.exe` und nutzt WinFsp-`launchctl` mit den Klassen `sshfs` und `sshfs-win`.
+- Er trennt auch Laufwerke, die über `net use` mit `\\sshfs…`-Adressen verbunden sind.
+
+### Datei-IDs
+
+- Jede Datei bekommt für die Dauer der Einbindung eine eindeutige Nummer ungleich 0, wie bei libfuse unter Linux.
+- Beim Umbenennen bleibt die Nummer gleich. Wird eine Datei gelöscht und neu angelegt, bekommt sie eine neue.
+- `getattr` und `readdir` liefern dieselbe ID.
+- Später optional: echte Inode-Nummern vom Server per SSH (verwandt: Upstream-Issue [#469](https://github.com/winfsp/sshfs-win/issues/469)).
+
+### Installer (MSI, WiX)
+
+- Der Installer ersetzt SSHFS-Win.
+- Bei normaler Installation zeigt er eine eigene Seite „Ersetzen oder Abbrechen“. Sie zeigt, was erhalten bleibt (Laufwerkszuordnungen, SSH-Schlüssel, WinFsp) und welche verbundenen Laufwerke getrennt werden.
+- Bei stiller Installation (`msiexec /qn`, winget) ersetzt er automatisch. Mit `KEEP_SSHFSWIN=1` bricht er stattdessen mit Fehlercode ab.
+- SSHFS-Win wird im selben Installer-Vorgang entfernt (`RemoveExistingProducts` nach `InstallInitialize`), damit bei einem Fehler alles zurückgerollt wird.
+- Der Rückweg zu SSHFS-Win wird dokumentiert.
+
+Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
+
+- UpgradeCode von SSHFS-Win: x64 `3576E993-BFE0-4707-B6F6-7F26BF88300B`, x86 `DC1B144B-4B64-4245-BC57-959267714315`. Darüber erkennt der neue Installer SSHFS-Win.
+- Die Launcher-Einträge unter `HKLM\Software\WOW6432Node\WinFsp\Services\…` zeigen auf `[INSTALLDIR]bin\sshfs-win.exe`. Den Installationsordner merkt sich SSHFS-Win unter `HKLM\Software\SSHFS-Win\InstallDir`.
+- Auf diesem Rechner installiert: SSHFS-Win 2021 (x64) 3.5.20357, ProductCode `{746A1587-C9D1-4026-97DB-058CF3952711}`.
+
+### Lizenz
+
+- Bleibt GPL.
+- Die Originalprojekte (SSHFS-Win, sshfs) werden genannt, Änderungen gekennzeichnet.
+
+## Arbeitsregeln
+
+- Nichts veröffentlichen oder pushen ohne ausdrückliche Zustimmung.
+- Vor jeder Installation von Software erst nachsehen, was schon da ist, und dann fragen.
+- Ort des Forks und Sichtbarkeit (privat oder öffentlich) vor dem Anlegen klären.
+
+## Ablauf
+
+1. [x] Prüfen, ob der Name auf GitHub, bei winget und bei Chocolatey frei ist und wie aktiv SSHFS-Win noch gepflegt wird. Ergebnisse unten.
+2. [x] Fork mit vollständiger Versionsgeschichte lokal anlegen, unverändert bauen und prüfen, dass er sich wie das Original verhält (Vergleichsbasis). Der Build braucht Cygwin, WinFsp mit Entwicklerteilen und WiX. Ergebnisse unten; Umbenennen und Push auf GitHub stehen noch aus.
+3. [ ] Datei-IDs umsetzen.
+4. [ ] Installer bauen.
+5. [ ] Testen:
+   - `fsutil file queryfileid` zeigt unterschiedliche IDs ungleich 0,
+   - Einbinden über den Explorer,
+   - Einbinden über den NEO SSH-Win Manager,
+   - eine Claude-Code-Sitzung direkt auf dem Laufwerk.
+
+## Ergebnisse
+
+### Schritt 1: Name und Pflegezustand (geprüft 2026-12-21)
+
+Der Name ist frei:
+
+- **GitHub:** Kein Repository hat „neosshfs“ oder „neo-sshfs“ im Namen, `gregorkrebs/neosshfs-win` ist frei. Unter `gregorkrebs` gibt es aber schon den öffentlichen Fork `gregorkrebs/sshfs-win` (aus PR #474). GitHub erlaubt pro Konto nur einen Fork desselben Originals, und ein Fork eines öffentlichen Repos kann nicht privat sein.
+- **winget:** Kein Paket enthält „neosshfs“. Vorhanden sind unter anderem `SSHFS-Win.SSHFS-Win` 3.5.20357, `WinFsp.WinFsp` 2.2.26323 und `GregorKrebs.NeoSSHWinManager` 1.9.0. Eine ID wie `GregorKrebs.NeoSSHFS-Win` ist frei.
+- **Chocolatey:** Kein Paket enthält „neosshfs“. SSHFS-Win gibt es dort als `sshfs` 3.5.20357.
+
+Pflegezustand:
+
+- **SSHFS-Win** ist faktisch im Wartungsmodus. Das letzte Release ist v3.7.21011 „SSHFS-Win 2021.1 Beta2“ vom 2021-02-03. Die letzte stabile Version ist v3.5.20357 „SSHFS-Win 2021“ vom 2020-12-22; diese verteilen winget und Chocolatey, und sie ist auch hier installiert. Seitdem kamen 30 Commits auf `master`, fast nur README und .reg-Dateien. Die letzte Codeänderung ist vom 2024-11-21 (Patch `30-stdiomode` für Windows-OpenSSH), 2026 wurden nur README-Ergänzungen übernommen. Offen sind 309 Issues und PRs, darunter 8 PRs mit Fehlerkorrekturen vom Dezember 2026.
+- Zum Datei-ID-Problem gibt es upstream kein Issue. Verwandt ist [#469](https://github.com/winfsp/sshfs-win/issues/469) (offen seit 2026-01-02): Wunsch nach echten Inode-Nummern, damit Werkzeuge rekursive Symlinks erkennen.
+- **sshfs (libfuse/sshfs):** Releases erscheinen weiter (3.7.7 am 2026-11-11), laut README aber ohne aktive Entwicklung. SSHFS-Win `master` bindet sshfs 3.7.1 (2020-11) als Git-Submodul ein und passt es mit vier Patch-Dateien in `patches/` an.
+- **WinFsp** wird aktiv gepflegt: WinFsp 2026 (v2.2) erschien am 2026-11-19.
+
+### Build-Umgebung (eingerichtet 2026-12-21)
+
+| Teil | Stand |
+|---|---|
+| Cygwin | 3.6.9 unter `C:\tools\cygwin`, mit gcc-core 13.4, make, meson 1.7.2, ninja, patch, pkg-config, libglib2.0-devel, git, openssh 10.3p1 |
+| WinFsp | 2026 (2.2.26323); die Funktionen `F.Developer` und `F.Cygfuse` wurden am 2026-12-21 nachinstalliert (`inc`, `lib`, `opt`) |
+| FUSE für Cygwin | aus WinFsp 2026 neu eingespielt (`opt/cygfuse/install.sh`); `cygfuse-3.2.dll` ist byte-gleich mit der im installierten SSHFS-Win |
+| WiX | 3.14.1 unter `C:\tools\wix314\bin` (offizielles ZIP `wix314-binaries.zip`, ohne Setup). Die Dateien sind nicht signiert, aber byte-gleich mit dem signierten NuGet-Paket `wix` 3.14.1 |
+| GitHub-CLI | angemeldet als `gregorkrebs` |
+
+### Schritt 2: Fork und Vergleichsbasis (2026-12-21)
+
+- **Lokaler Fork:** `C:\repos\neosshfs-win`, Branch `master` = `upstream/master` (`06f4fb3`), alle Upstream-Branches und -Tags, 109 Commits. Das Submodul `sshfs` (libfuse/sshfs, 403 Commits, Stand `sshfs-3.7.1`) hat ebenfalls die volle Historie. Remote `upstream` = `https://github.com/winfsp/sshfs-win.git`; ein Remote `origin` ist noch nicht eingetragen.
+- **Ziel auf GitHub (entschieden):** Der bestehende Fork `gregorkrebs/sshfs-win` wird in `gregorkrebs/neosshfs-win` umbenannt und bleibt öffentlich und mit winfsp/sshfs-win verknüpft. Umbenannt und gepusht wird erst nach ausdrücklicher Zustimmung.
+- **Build:** `make` läuft unverändert in 22 Sekunden durch und erzeugt `.build/x64/dist/sshfs-win-3.7.26355-x64.msi`. Es ist unsigniert, weil das Navimatics-Zertifikat fehlt. Es gibt nur kosmetische Warnungen (meson, ein `putenv`-const-Hinweis in sshfs.c).
+- **Dateien:** gleiche Dateinamen wie im installierten SSHFS-Win, bis auf zwei neuere Bibliotheken aus dem aktuellen Cygwin: `cygcrypto-3.dll` (OpenSSL 3) statt `cygcrypto-1.1.dll` und `cygpcre2-8-0.dll` statt `cygpcre-1.dll`.
+- **MSI:** Die Launcher-Einträge für `\\sshfs\`, `\\sshfs.r\`, `\\sshfs.k\` und `\\sshfs.kr\`, UpgradeCode, Installationsordner und Registry-Schlüssel sind identisch mit dem installierten Paket. Es unterscheiden sich nur Produktname und Version („SSHFS-Win 2021.1 Beta2“, 3.7.x) und der ProductCode.
+- **Verhalten:** Beide `sshfs.exe` (installiert: sshfs 3.5.2, Fork: sshfs 3.7.1) wurden direkt mit den Optionen des NEO SSH-Win Managers gegen einen vorübergehenden lokalen SFTP-Server eingebunden, ohne etwas zu installieren. Ergebnis: gleiche Verzeichnisliste, Anlegen, Umbenennen, Lesen und Löschen funktionieren, gleiche Startmeldung „The service sshfs has been started.“. Beide melden für **jede** Datei und jeden Ordner die Datei-ID `0x0000000000000000`, sowohl über `fsutil file queryfileid` als auch über `GetFileInformationByHandle`. Das Problem ist damit reproduziert.
+- **Noch nicht verglichen:** Einbinden über den Explorer bzw. den WinFsp-Launcher (`\\sshfs\…`). Dafür muss das Paket installiert sein; das passiert in Schritt 5 mit dem neuen Installer.
+
+### Build-Hinweise
+
+- Den Build in einer Cygwin-Shell starten (z. B. aus PowerShell: `C:\tools\cygwin\bin\bash.exe -lc "cd /cygdrive/c/repos/neosshfs-win && WIX=C:/tools/wix314 make"`), nicht aus Git Bash: Dessen `MSYSTEM=MINGW64` lässt meson abbrechen.
+- `make clean` führt `git clean -dffx` aus und löscht alle nicht eingecheckten Dateien, auch eine nicht eingecheckte `docs/PLAN.md`. Zum Aufräumen nur `.build` löschen.
+- Im Repository gilt `core.autocrlf=false` (systemweit ist bei Git für Windows `true` eingestellt). Sonst bekämen Patches und Skripte Windows-Zeilenenden.
+
+## Vorschläge und offene Fragen
+
+- **Ort und Sichtbarkeit des Forks:** entschieden, siehe Schritt 2.
+- **Basis:** `master` von SSHFS-Win (2021.1 Beta2 plus 30 Commits, sshfs 3.7.1). Verglichen wird mit dem unverändert gebauten `master` und mit dem hier installierten SSHFS-Win 3.5.20357.
+- **Wohin die sshfs-Änderungen kommen (Schritt 3):** wie upstream als Patch-Datei in `patches/`, als eigener Fork von libfuse/sshfs im Submodul oder als Subtree im selben Repository. Wird vor Schritt 3 entschieden.
+- **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte.
