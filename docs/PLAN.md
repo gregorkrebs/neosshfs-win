@@ -82,7 +82,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Danach `installer` per Fast-Forward in `main` übernommen; `main` ist jetzt der Standard-Branch auf GitHub, und die Beschreibung des Repos nennt NEO SSHFS-Win statt SSHFS-Win.
 9. [x] Aufräumen: Dateien aus früheren Installationen, die nicht zum Paket gehören, aus dem Programmordner entfernt; Konsolenfenster-Fix an echten Laufwerken nachgeprüft. Ergebnisse unten (Schritt 5).
 10. [x] Upstream-Sichtung: alle 479 Issues und PRs von SSHFS-Win gesichtet, die wichtigsten nach gregorkrebs/neosshfs-win übernommen (2026-12-21, auf Wunsch). Ergebnisse unten.
-11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Gebaut und gegen den Test-Server geprüft; noch nicht installiert, noch nicht gepusht. Danach: Rückfrage im NEO SSH-Win Manager. Ergebnisse unten.
+11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft; noch nicht gepusht. Ergebnisse unten.
 
 ## Ergebnisse
 
@@ -199,6 +199,16 @@ Pflegezustand:
   - Ablage als Ordner eines Benutzers oder als Junction → 13. Fehlende Ablage: `list` meldet „keine“.
   - `-osshfs_debug` zeigt, dass ssh die geplanten Optionen bekommt. Ein Benutzer ohne Adminrechte kann keine Rückfrage in die Ablage schreiben.
   - Danach Ablage entfernt, `known_hosts` byte-genau zurückgesetzt, Test-sshd gestoppt.
+- **Installiert** (2026-12-21, mit Zustimmung, still über NEO 2026.1 mit gleicher Versionsnummer): Exit 0, neuer ProductCode `{7F800DF6-F0CA-4D90-BC4E-6536645923A9}`. Die 20 Dateien in `bin` sind byte-gleich mit dem Build. `C:\ProgramData\SSHFS-Win` und `hostkeys` gehören SYSTEM und haben die geplanten Rechte. Die Manager-Laufwerke L: und S: wurden dabei wie angekündigt getrennt.
+- **Ende-zu-Ende über den WinFsp-Launcher** (`net use X: \\sshfs.kr\…` gegen den Test-Server):
+  - Erstkontakt verbindet.
+  - Nach dem Schlüsselwechsel meldet `net use` „Systemfehler 67 – Der Netzwerkname wurde nicht gefunden“; mehr gibt der Launcher nicht weiter. Ereignis 11 nennt den Benutzer als `RECHNER\Name` und den Pfad der installierten `sshfs-win.exe`.
+  - `hostkey list --json` liefert die Rückfrage. Die Manager-Logik (`src/neo_hostkeys.py` aus `dev-neo-hostkeys`) liest sie, der Dialog ist auf Deutsch und Englisch geprüft. `accept` mit dem gezeigten Fingerabdruck schreibt den Schlüssel in `%USERPROFILE%\.ssh\known_hosts`, danach verbindet `net use` wieder.
+  - Danach `known_hosts` byte-genau zurückgesetzt und die Test-Datei aus der Ablage gelöscht. Als Benutzer klappt das mit normalem Löschen, `Remove-Item -Force` scheitert, weil es zuerst die Attribute ändern will.
+- **Manager** (NEO SSH-Win Manager, Branch `dev-neo-hostkeys` von `origin/main`, lokal):
+  - Beim Start und bei jedem Abgleich der Laufwerke liest er nur die Änderungszeit des Ablageordners. Nur wenn sie sich ändert, ruft er `sshfs-win hostkey list --json` im Hintergrund auf.
+  - Er fragt mit „Später entscheiden“ (Standard), „Ablehnen“ und „Neuen Schlüssel annehmen“ (rot) und ruft dann `accept … --fingerprint` oder `reject` auf.
+  - Texte in allen 12 Sprachen. Die ganze Testsuite ist grün (1169 bestanden, 2 übersprungen).
 - **Bekannte Grenzen:**
   - Wechselt der Schlüssel während einer bestehenden Verbindung, scheitert das Wiederverbinden, aber die Rückfrage entsteht erst beim nächsten Einbinden.
   - Wie bei OpenSSH `accept-new` wird ein Schlüssel eines Typs, der für den Server noch nicht bekannt ist, ohne Rückfrage gemerkt.
