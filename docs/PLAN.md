@@ -82,7 +82,7 @@ Anhaltspunkte aus `sshfs-win.wxs` (Upstream):
 8. [x] GitHub: Fork umbenannt in gregorkrebs/neosshfs-win, `main` und `installer` gepusht (2026-12-21, mit Zustimmung). Danach `installer` per Fast-Forward in `main` übernommen; `main` ist jetzt der Standard-Branch auf GitHub, und die Beschreibung des Repos nennt NEO SSHFS-Win statt SSHFS-Win.
 9. [x] Aufräumen: Dateien aus früheren Installationen, die nicht zum Paket gehören, aus dem Programmordner entfernt; Konsolenfenster-Fix an echten Laufwerken nachgeprüft. Ergebnisse unten (Schritt 5).
 10. [x] Upstream-Sichtung: alle 479 Issues und PRs von SSHFS-Win gesichtet, die wichtigsten nach gregorkrebs/neosshfs-win übernommen (2026-12-21, auf Wunsch). Ergebnisse unten.
-11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft; noch nicht gepusht. Ergebnisse unten.
+11. [ ] Host-Schlüssel prüfen und fremde `LOCUSER` ablehnen: Entwurfs-PRs #39 und #38 übernommen und um eine Rückfrage bei geändertem Schlüssel erweitert (`sshfs-win hostkey`), Branch `hostkeys`. Rückfrage im NEO SSH-Win Manager auf dessen Branch `dev-neo-hostkeys`. Gebaut, auf diesem Rechner installiert (mit Zustimmung) und über `net use` geprüft. Gepusht mit Zustimmung (2026-12-21): PR #41, im Manager gregorkrebs/NeoSSHWinManager#70; beide noch nicht gemergt. Ergebnisse unten.
 
 ## Ergebnisse
 
@@ -205,7 +205,7 @@ Pflegezustand:
   - Nach dem Schlüsselwechsel meldet `net use` „Systemfehler 67 – Der Netzwerkname wurde nicht gefunden“; mehr gibt der Launcher nicht weiter. Ereignis 11 nennt den Benutzer als `RECHNER\Name` und den Pfad der installierten `sshfs-win.exe`.
   - `hostkey list --json` liefert die Rückfrage. Die Manager-Logik (`src/neo_hostkeys.py` aus `dev-neo-hostkeys`) liest sie, der Dialog ist auf Deutsch und Englisch geprüft. `accept` mit dem gezeigten Fingerabdruck schreibt den Schlüssel in `%USERPROFILE%\.ssh\known_hosts`, danach verbindet `net use` wieder.
   - Danach `known_hosts` byte-genau zurückgesetzt und die Test-Datei aus der Ablage gelöscht. Als Benutzer klappt das mit normalem Löschen, `Remove-Item -Force` scheitert, weil es zuerst die Attribute ändern will.
-- **Manager** (NEO SSH-Win Manager, Branch `dev-neo-hostkeys` von `origin/main`, lokal):
+- **Manager** (NEO SSH-Win Manager, Branch `dev-neo-hostkeys` von `origin/main`, PR gregorkrebs/NeoSSHWinManager#70):
   - Beim Start und bei jedem Abgleich der Laufwerke liest er nur die Änderungszeit des Ablageordners. Nur wenn sie sich ändert, ruft er `sshfs-win hostkey list --json` im Hintergrund auf.
   - Er fragt mit „Später entscheiden“ (Standard), „Ablehnen“ und „Neuen Schlüssel annehmen“ (rot) und ruft dann `accept … --fingerprint` oder `reject` auf.
   - Texte in allen 12 Sprachen. Die ganze Testsuite ist grün (1169 bestanden, 2 übersprungen).
@@ -234,4 +234,4 @@ Pflegezustand:
 - **Später:** Mit der WinFsp-Fähigkeit `FSP_FUSE_CAP_READDIR_PLUS` könnte WinFsp die Attribute direkt aus `readdir` übernehmen statt für jeden Eintrag `getattr` aufzurufen. Das wäre schneller beim Auflisten großer Ordner; die Datei-IDs aus `readdir` sind dafür schon vorbereitet.
 - **Später:** sshfs auf 3.7.7 aktualisieren (neuere Korrekturen). Nicht Teil der ersten Schritte. Jetzt Issue #22.
 - **Host-Schlüssel und fremde `LOCUSER`:** entschieden – NEO prüft und lehnt ab, mit Rückfrage bei geändertem Schlüssel (siehe Schritt 11).
-- **Offen:** Was mit den Entwurfs-PRs #37–#39 und den Issues #1, #2, #7, #8, #10 geschieht, sobald `hostkeys` in `main` ist (schließen oder als ersetzt markieren).
+- **Entwurfs-PRs und Issues zu Schritt 11:** entschieden – #37–#39 sind als ersetzt durch #41 geschlossen. #1, #2, #7, #8 und #10 schließen sich beim Merge von #41 (Schlüsselwörter im PR-Text).
