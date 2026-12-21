@@ -1,0 +1,85 @@
+From 2377d1a8edeb029f6cb156b2da9dfe3fba6663b3 Mon Sep 17 00:00:00 2001
+From: Gregor Krebs <github@gregorkrebs.de>
+Date: Mon, 21 Dec 2026 02:03:56 +0100
+Subject: [PATCH] Report EEXIST when creating an existing path
+
+SFTP version 3 has no "already exists" status: SSH_FXP_MKDIR on an
+existing directory and SSH_FXP_OPEN with SSH_FXF_EXCL on an existing
+file fail with SSH_FX_FAILURE, which sshfs turns into EPERM. On Linux
+the kernel looks the path up first and reports EEXIST itself, so this
+is rarely seen there. WinFsp passes such requests through, so Windows
+programs get ERROR_ACCESS_DENIED instead of ERROR_ALREADY_EXISTS; for
+example Node's recursive mkdir, which many tools use before writing a
+file, then fails with EPERM.
+
+mkdir and mknod now check whether the path exists when they fail with
+EPERM and report EEXIST if it does. An exclusive open uses the stat
+that is already sent along with the open request.
+
+Later SSHFS versions have a similar workaround for mkdir (dfd4cba,
+"Workaround for mkdir on existing directory"); it checks access(R_OK),
+which always succeeds in sshfs, so a real permission error is reported
+as EEXIST as well. This version checks that the path exists.
+---
+ sshfs.c | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/sshfs.c b/sshfs.c
+index b90cdb0..5158e69 100644
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -2383,6 +2383,25 @@ static int sshfs_releasedir(const char *path, struct fuse_file_info *fi)
+ }
+ 
+ 
++/*
++ * SFTP (version 3) has no "already exists" status: creating a directory or
++ * exclusively creating a file whose path exists fails with SSH_FX_FAILURE,
++ * which becomes EPERM.  On Linux the kernel looks the path up first and
++ * reports EEXIST itself, but WinFsp passes the request through, so Windows
++ * programs get "access denied" instead of "already exists" (Node's
++ * mkdir -p, used by many tools, then gives up).  Report EEXIST when the
++ * path does exist.  Unlike the workaround in later SSHFS versions this
++ * checks that the path exists, so a real permission error stays EPERM.
++ */
++static int exists_errno(const char *path, int err)
++{
++	struct stat stbuf;
++
++	if (err == -EPERM && sshfs.op->getattr(path, &stbuf, NULL) == 0)
++		return -EEXIST;
++	return err;
++}
++
+ static int sshfs_mkdir(const char *path, mode_t mode)
+ {
+ 	int err;
+@@ -2394,7 +2413,7 @@ static int sshfs_mkdir(const char *path, mode_t mode)
+ 	// Commutes with pending write(), so we can use any connection
+ 	err = sftp_request(get_conn(NULL, NULL), SSH_FXP_MKDIR, &buf, SSH_FXP_STATUS, NULL);
+ 	buf_free(&buf);
+-	return err;
++	return exists_errno(path, err);
+ }
+ 
+ static int sshfs_mknod(const char *path, mode_t mode, dev_t rdev)
+@@ -2426,7 +2445,7 @@ static int sshfs_mknod(const char *path, mode_t mode, dev_t rdev)
+ 		buf_free(&handle);
+ 	}
+ 	buf_free(&buf);
+-	return err;
++	return exists_errno(path, err);
+ }
+ 
+ static int sshfs_symlink(const char *from, const char *to)
+@@ -2801,6 +2820,10 @@ static int sshfs_open_common(const char *path, mode_t mode,
+ 	}
+ 	err = sftp_request_wait(open_req, SSH_FXP_OPEN, SSH_FXP_HANDLE,
+ 				&sf->handle);
++	/* see exists_errno(); the stat sent along with the open tells
++	   whether the path exists */
++	if (err == -EPERM && (fi->flags & O_EXCL) && !err2)
++		err = -EEXIST;
+ 	if (!err && err2) {
+ 		buf_finish(&sf->handle);
+ 		sftp_request(sf->conn, SSH_FXP_CLOSE, &sf->handle, 0, NULL);
